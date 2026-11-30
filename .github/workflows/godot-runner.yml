@@ -52,7 +52,7 @@ jobs:
       - name: 입력 확인
         id: in
         run: |
-          [[ "$IN_MODE" == test || "$IN_MODE" == check ]] || { echo "잘못된 mode: $IN_MODE"; exit 1; }
+          [[ "$IN_MODE" == test || "$IN_MODE" == check || "$IN_MODE" == export ]] || { echo "잘못된 mode: $IN_MODE"; exit 1; }
           [[ "$IN_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "잘못된 저장소: $IN_REPO"; exit 1; }
           [[ "$IN_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "잘못된 SHA: $IN_SHA"; exit 1; }
           [[ "$IN_FILTER" =~ ^[A-Za-z0-9_.-]*$ ]] || { echo "필터에는 영문, 숫자, _ . - 만 쓸 수 있습니다"; exit 1; }
@@ -67,7 +67,9 @@ jobs:
           repository: ${{ inputs.runner_repo }}
           ref: ${{ inputs.runner_ref }}
           path: self
-          sparse-checkout: web/addon/web_editor_bridge/runner
+          sparse-checkout: |
+            web/addon/web_editor_bridge/runner
+            scripts/runner
           persist-credentials: false
 
       - name: 게임 저장소 읽기 토큰 (그 저장소만, contents:read)
@@ -116,6 +118,37 @@ jobs:
           path: ~/godot
           key: godot-${{ env.GODOT_VERSION }}-linux-verified
 
+      # 웹 내보내기 템플릿: 전체(약 1GB) 중 웹용 release 템플릿만 꺼내 캐시한다. Godot 캐시처럼 사용자 코드 실행 전에만 저장
+      - name: 웹 템플릿 캐시 복원
+        if: inputs.mode == 'export'
+        id: tpl-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.local/share/godot/export_templates
+          key: godot-web-templates-${{ env.GODOT_VERSION }}
+
+      - name: 웹 템플릿 받기
+        if: inputs.mode == 'export' && steps.tpl-cache.outputs.cache-hit != 'true'
+        run: |
+          dir=~/.local/share/godot/export_templates/${GODOT_VERSION}.stable
+          base="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+          tpz="Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o "$tpz" "$base/$tpz"
+          curl -fsSL --retry 3 -o SHA512-SUMS.txt "$base/SHA512-SUMS.txt"
+          grep " $tpz\$" SHA512-SUMS.txt | sha512sum -c -
+          mkdir -p "$dir"
+          unzip -j -o "$tpz" templates/version.txt templates/web_release.zip templates/web_nothreads_release.zip -d "$dir"
+          rm "$tpz"
+          ls -la "$dir"
+
+      - name: 웹 템플릿 캐시 저장
+        if: inputs.mode == 'export' && steps.tpl-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.local/share/godot/export_templates
+          key: godot-web-templates-${{ env.GODOT_VERSION }}
+
       - name: 리소스 import 캐시 (.godot)
         uses: actions/cache@v4
         with:
@@ -131,6 +164,7 @@ jobs:
           tail -20 import.log
 
       - name: 실행
+        if: inputs.mode != 'export'
         run: |
           set +e
           timeout 600 ~/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64 --headless --path game -s res://.gwe_runner/cli.gd -- "$IN_MODE" "$IN_FILTER" > out.log 2>&1
@@ -149,3 +183,36 @@ jobs:
             echo "${result#GWE_RESULT }"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 웹 내보내기
+        if: inputs.mode == 'export'
+        env:
+          GWE_PROJECT: game
+        run: |
+          rm -rf game/.gwe_runner   # 실행기 스크립트는 게임에 넣지 않는다
+          preset=$(python3 self/scripts/runner/web_export.py prepare game)
+          echo "프리셋: $preset"
+          mkdir -p out
+          set +e
+          timeout 900 ~/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64 --headless --path game --export-release "$preset" "$GITHUB_WORKSPACE/out/index.html" > export.log 2>&1
+          set -e
+          tail -60 export.log
+          rm -f out/*.import
+          result=$(python3 self/scripts/runner/web_export.py result out "$preset" export.log) && code=0 || code=$?
+          echo "$result"
+          {
+            echo "### 웹 빌드 — $IN_REPO@${IN_SHA:0:7}"
+            echo '```json'
+            echo "${result#GWE_RESULT }"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $code
+
+      - name: 빌드 결과 올리기
+        if: inputs.mode == 'export'
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-build
+          path: out/
+          retention-days: 2
+          if-no-files-found: error

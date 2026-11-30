@@ -21,6 +21,9 @@ const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05
 const SERVER_INFO = { name: 'godot-web-editor', title: 'Godot Web Editor', version: '0.2.0' };
 const SLOW_TOOLS = new Set(['screenshot', 'run_project', 'write_files', 'sync_now', 'pull_remote']);
 const RUNNER_TOOLS = new Set(['run_tests', 'check_scripts']);
+// 에디터가 열려 있어도 항상 Actions에서 (브라우저의 웹 에디터에는 내보내기 템플릿이 없음)
+const ACTIONS_ONLY = new Set(['export_web']);
+const RUNNER_MODE = { run_tests: 'test', check_scripts: 'check', export_web: 'export' };
 const toolTimeout = (name) => (RUNNER_TOOLS.has(name) ? 150000 : SLOW_TOOLS.has(name) ? 60000 : 30000);
 const USER_AGENT = 'godot-web-editor-worker';
 
@@ -109,11 +112,13 @@ async function callTool(env, origin, { user, session }, name, rawArgs) {
     project.branch = repo.default_branch || 'main';
   }
 
-  const viaTab = args.request_id && RUNNER_TOOLS.has(name) ? { handled: false } : await hub.callTool(project ? keyOf(project) : null, name, args, toolTimeout(name));
+  const skipTab = ACTIONS_ONLY.has(name) || (args.request_id && RUNNER_TOOLS.has(name));
+  const summary = skipTab && !project ? await hub.summary() : null;
+  const viaTab = skipTab ? { handled: false, defaultProject: summary ? (summary.tabs[0]?.project ?? summary.lastProject) : null } : await hub.callTool(project ? keyOf(project) : null, name, args, toolTimeout(name));
   if (viaTab.handled) return viaTab.result;
 
   const target = project ?? (viaTab.defaultProject ? parseProject(viaTab.defaultProject) : null);
-  if (RUNNER_TOOLS.has(name)) return toMcpContent(await runOnActions(env, session, name, args, target));
+  if (RUNNER_TOOLS.has(name) || ACTIONS_ONLY.has(name)) return toMcpContent(await runOnActions(env, { session, user, origin }, name, args, target));
   if (def.needsEditor) return errorResult(`'${name}'은(는) 웹 에디터가 열려 있어야 합니다. 브라우저에서 ${origin} 을 열고 ${target ? keyOf(target) : '프로젝트'}를 열어 주세요.`);
   if (!target) return errorResult('대상 프로젝트를 모릅니다. project 인자("소유자/저장소@브랜치")를 주거나, list_projects로 쓸 수 있는 저장소를 확인하세요.');
   if (!GITHUB_TOOLS.has(name)) return errorResult(`GitHub 모드에서 지원하지 않는 도구: ${name}`);
@@ -125,11 +130,11 @@ async function callTool(env, origin, { user, session }, name, rawArgs) {
 }
 
 /** 에디터 탭이 없을 때: GitHub Actions(godot-runner.yml)로 테스트/검사 */
-async function runOnActions(env, session, name, args, target) {
+async function runOnActions(env, { session, user, origin }, name, args, target) {
   if (!runnerConfigured(env)) throw new Error(RUNNER_NOT_CONFIGURED);
   if (args.request_id) {
     if (!/^[A-Za-z0-9]{8,40}$/.test(String(args.request_id))) throw new Error('request_id 형식이 잘못되었습니다');
-    return waitRun(env, String(args.request_id));
+    return waitRun(env, String(args.request_id), { userId: user?.id, origin });
   }
   if (!target) throw new Error('대상 프로젝트를 모릅니다. project 인자("소유자/저장소@브랜치")를 주거나, list_projects로 확인하세요.');
   const sha = await withToken(session, async (token) => {
@@ -138,7 +143,7 @@ async function runOnActions(env, session, name, args, target) {
     if (!head) throw new Error(`브랜치가 없습니다: ${keyOf(target)}`);
     return head;
   });
-  const result = await startRun(env, { repo: `${target.owner}/${target.repo}`, sha, mode: name === 'check_scripts' ? 'check' : 'test', filter: args.filter ?? '' });
+  const result = await startRun(env, { repo: `${target.owner}/${target.repo}`, sha, mode: RUNNER_MODE[name], filter: args.filter ?? '', userId: user?.id, origin });
   return { project: keyOf(target), commit: sha, ...result };
 }
 
