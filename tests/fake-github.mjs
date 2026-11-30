@@ -88,10 +88,12 @@ export class FakeGitHub {
         conclusion: null,
         html_url: `https://github.example/${a.runnerRepo}/actions/runs/${id}`,
         log: '',
+        artifacts: [],
         complete(result) {
           this.status = 'completed';
           this.conclusion = result ? 'success' : 'failure';
           this.log = `2026-11-04T00:00:00.0000000Z ##[group]Run godot\n2026-11-04T00:00:01.0000000Z   PASS x\n${result ? `2026-11-04T00:00:02.0000000Z GWE_RESULT ${JSON.stringify(result)}\n` : ''}`;
+          if (result?.mode === 'export' && result.ok) this.artifacts = [{ id: id * 100, name: 'web-build', size_in_bytes: 12345678, expired: false }];
         },
       };
       a.runs.unshift(run);
@@ -100,7 +102,16 @@ export class FakeGitHub {
       return send(204);
     }
     if (p.startsWith('/workflows/godot-runner.yml/runs') && req.method === 'GET') {
-      return send(200, { total_count: a.runs.length, workflow_runs: a.runs.map(({ log, complete, ...r }) => r) });
+      return send(200, { total_count: a.runs.length, workflow_runs: a.runs.map(({ log, complete, artifacts, ...r }) => r) });
+    }
+    if ((m = p.match(/^\/runs\/(\d+)\/artifacts$/))) {
+      const run = a.runs.find((r) => r.id === Number(m[1]));
+      return send(200, { total_count: run?.artifacts.length ?? 0, artifacts: run?.artifacts ?? [] });
+    }
+    if ((m = p.match(/^\/artifacts\/(\d+)\/zip$/))) {
+      res.writeHead(302, { Location: `https://blob.example/artifact-${m[1]}.zip?sig=temp` });
+      res.end();
+      return true;
     }
     if ((m = p.match(/^\/runs\/(\d+)\/jobs$/))) return send(200, { jobs: [{ id: Number(m[1]) * 10, name: 'run' }] });
     if ((m = p.match(/^\/jobs\/(\d+)\/logs$/))) {

@@ -15,6 +15,17 @@ import { base64ToBytes, bytesToBase64, looksLikeText, normalizeProjectPath, shor
 
 export class ToolError extends Error {}
 
+async function exportRequest(method, query, body) {
+  const res = await fetch(`/api/export${query}`, {
+    method,
+    headers: { 'X-GWE': '1', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ToolError(data.error || `웹 빌드 요청 실패 (${res.status})`);
+  return data;
+}
+
 export class ProjectAPI extends EventTarget {
   #handlers = new Map();
 
@@ -244,6 +255,23 @@ export class ProjectAPI extends EventTarget {
       return this.#runRunner('test', filter ?? '');
     });
     this.#on('check_scripts', async () => this.#runRunner('check', ''));
+
+    // 웹 빌드는 항상 Worker → GitHub Actions (브라우저의 웹 에디터에는 내보내기 템플릿이 없음)
+    this.#on('export_web', async ({ request_id }) => {
+      let r;
+      if (request_id) {
+        r = await exportRequest('GET', `?request_id=${encodeURIComponent(request_id)}`);
+      } else {
+        if (this.sync.status.pending.length) {
+          if (this.bridge.ready) await this.bridge.call('save_all').catch(() => {});
+          await this.sync.push('웹 빌드 전 저장');
+        }
+        r = await exportRequest('POST', '', { project: `${this.info.owner}/${this.info.repo}@${this.info.branch}` });
+      }
+      const end = Date.now() + 100000;
+      while (r.status === 'running' && Date.now() < end) r = await exportRequest('GET', `?request_id=${encodeURIComponent(r.request_id)}`);
+      return r;
+    });
 
     this.#on('sync_now', async ({ message }) => {
       if (this.bridge.ready) await this.bridge.call('save_all').catch(() => {});

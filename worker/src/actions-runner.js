@@ -2,7 +2,7 @@
 // (그 파일은 runner-template/godot-runner.yml, 실제 로직은 이 저장소의 재사용 워크플로 .github/workflows/godot-runner.yml)
 // 웹 에디터가 열려 있지 않을 때 쓴다. 실행 기록은 run-name "gwe <request_id>"로 찾는다.
 import { appConfigured, installationToken } from './github-app.js';
-import { githubFetch, randomToken } from './http.js';
+import { error, githubFetch, hmac, randomToken } from './http.js';
 
 const WORKFLOW = 'godot-runner.yml';
 const WAIT_MS = 100000; // MCP 호출 한 번에 기다리는 최대 시간
@@ -49,11 +49,62 @@ async function readResult(env, token, run) {
   return null;
 }
 
+/**
+ * request_id = 무작위 12자 + (사용자 id, 무작위)의 서명 12자.
+ * 결과를 이어 받을 때 서명을 다시 계산해, 실행을 시작한 사용자만 결과를 볼 수 있게 한다 (저장 없이 검증)
+ */
+const alnum = (s) => s.replace(/[^A-Za-z0-9]/g, 'x');
+async function requestSig(env, userId, nonce) {
+  return alnum(await hmac(env, 'runner-request', `${userId}:${nonce}`)).slice(0, 12);
+}
+async function newRequestId(env, userId) {
+  const nonce = alnum(randomToken(12)).slice(0, 12);
+  return nonce + (await requestSig(env, userId, nonce));
+}
+export async function ownsRequest(env, userId, requestId) {
+  const id = String(requestId ?? '');
+  if (!/^[A-Za-z0-9]{24}$/.test(id) || userId == null) return false;
+  return id.slice(12) === (await requestSig(env, userId, id.slice(0, 12)));
+}
+const NOT_YOURS = '이 request_id의 실행을 찾을 수 없습니다 (다른 사용자의 실행이거나 잘못된 id).';
+
+/** 웹 빌드 다운로드 링크: /download/<request_id>?exp=<만료 ms>&sig=<서명>. 링크를 가진 사람은 만료 전까지 받을 수 있다 */
+export const DOWNLOAD_TTL_MS = 24 * 3600 * 1000;
+async function downloadUrl(env, origin, requestId) {
+  const exp = Date.now() + DOWNLOAD_TTL_MS;
+  return `${origin}/download/${requestId}?exp=${exp}&sig=${await hmac(env, 'download', `${requestId}.${exp}`)}`;
+}
+
+async function findArtifact(env, token, run) {
+  const { artifacts = [] } = await api(env, token, `/repos/${env.RUNNER_REPO}/actions/runs/${run.id}/artifacts`);
+  return artifacts.find((a) => a.name === 'web-build' && !a.expired) ?? null;
+}
+
+/** GET /download/<request_id>: 서명 확인 → 실행기 저장소의 아티팩트 zip 주소(잠깐 유효)로 보낸다 */
+export async function download(req, env) {
+  const url = new URL(req.url);
+  const id = url.pathname.split('/')[2] ?? '';
+  const exp = Number(url.searchParams.get('exp'));
+  const sig = url.searchParams.get('sig') ?? '';
+  if (!/^[A-Za-z0-9]{24}$/.test(id) || !exp || sig !== (await hmac(env, 'download', `${id}.${exp}`))) return error(403, '잘못된 다운로드 링크입니다');
+  if (exp < Date.now()) return error(410, '다운로드 링크가 만료되었습니다. 다시 빌드하세요.');
+  if (!runnerConfigured(env)) return error(503, NOT_CONFIGURED);
+  const token = await installationToken(env, env.RUNNER_REPO, { actions: 'read' });
+  const run = await findRun(env, token, id);
+  const artifact = run && (await findArtifact(env, token, run));
+  if (!artifact) return error(404, '빌드 결과가 없습니다 (보관 기간이 지났을 수 있습니다). 다시 빌드하세요.');
+  const res = await githubFetch(env, `/repos/${env.RUNNER_REPO}/actions/artifacts/${artifact.id}/zip`, { token, redirect: 'manual' });
+  const location = res.headers.get('Location');
+  if (res.status < 300 || res.status >= 400 || !location) return error(502, `빌드 파일을 가져오지 못했습니다 (${res.status})`);
+  return new Response(null, { status: 302, headers: { Location: location, 'Cache-Control': 'no-store' } });
+}
+
 /** request_id의 실행을 기다린다. 시간 안에 끝나지 않으면 status: running */
 const waitMs = (env) => Number(env.RUNNER_WAIT_MS) || WAIT_MS;
 const pollMs = (env, elapsed) => Number(env.RUNNER_POLL_MS) || (elapsed < FAST_FOR_MS ? POLL_FAST_MS : POLL_SLOW_MS);
 
-export async function waitRun(env, requestId, { token = null, deadline = Date.now() + waitMs(env) } = {}) {
+export async function waitRun(env, requestId, { userId, origin, token = null, deadline = Date.now() + waitMs(env) } = {}) {
+  if (!(await ownsRequest(env, userId, requestId))) throw new Error(NOT_YOURS);
   const tok = token ?? (await installationToken(env, env.RUNNER_REPO, { actions: 'read' }));
   const started = Date.now();
   let run = null;
@@ -73,19 +124,33 @@ export async function waitRun(env, requestId, { token = null, deadline = Date.no
   }
   const result = await readResult(env, tok, run);
   if (!result) return { ok: false, status: 'completed', request_id: requestId, run_url: run.html_url, error: `실행 결과를 찾지 못했습니다 (결론: ${run.conclusion}). 실행 기록을 확인하세요.` };
-  return { ...result, status: 'completed', where: 'github-actions', request_id: requestId, run_url: run.html_url };
+  const out = { ...result, status: 'completed', where: 'github-actions', request_id: requestId, run_url: run.html_url };
+  if (result.mode === 'export' && result.ok) {
+    const artifact = await findArtifact(env, tok, run);
+    if (artifact) {
+      out.download_url = await downloadUrl(env, origin, requestId);
+      out.download_expires_in_hours = DOWNLOAD_TTL_MS / 3600e3;
+      out.zip_bytes = artifact.size_in_bytes;
+    } else {
+      Object.assign(out, { ok: false, error: '빌드는 끝났지만 결과 파일(아티팩트)을 찾지 못했습니다. 실행 기록을 확인하세요.' });
+    }
+  }
+  return out;
 }
 
-/** 새 실행 시작 → 기다리기 */
-export async function startRun(env, { repo, sha, mode, filter = '' }) {
+/** 새 실행 시작 → 기다리기 (waitMs: 기다릴 최대 시간, 0이면 바로 running으로 돌려줌) */
+export const RUNNER_MODES = ['test', 'check', 'export'];
+export async function startRun(env, { repo, sha, mode, filter = '', userId, origin, waitMs: wait = waitMs(env) }) {
+  if (!RUNNER_MODES.includes(mode)) throw new Error(`알 수 없는 실행 종류: ${mode}`);
   if (filter && !/^[A-Za-z0-9_.-]*$/.test(filter)) throw new Error('filter에는 영문, 숫자, _ . - 만 쓸 수 있습니다');
-  const deadline = Date.now() + waitMs(env);
+  if (userId == null) throw new Error('사용자를 알 수 없습니다');
+  const deadline = Date.now() + wait;
   const token = await installationToken(env, env.RUNNER_REPO, { actions: 'write' });
-  const requestId = randomToken(12).replace(/[^A-Za-z0-9]/g, 'x');
+  const requestId = await newRequestId(env, userId);
   await api(env, token, `/repos/${env.RUNNER_REPO}/actions/workflows/${WORKFLOW}/dispatches`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ref: env.RUNNER_REF || 'main', inputs: { repo, sha, mode, filter, request_id: requestId } }),
   });
-  return waitRun(env, requestId, { token, deadline });
+  return waitRun(env, requestId, { userId, origin, token, deadline });
 }
