@@ -1,5 +1,5 @@
 // 웹 에디터(로그인 쿠키)에서 쓰는 웹 빌드 API. MCP의 export_web과 같은 실행기(GitHub Actions)를 쓴다.
-//   POST /api/export            { project: "소유자/저장소@브랜치" } → 빌드 시작, { status: 'running', request_id }
+//   POST /api/export            { project: "소유자/저장소@브랜치", mode?: 'export'|'live' } → 빌드 시작, { status: 'running', request_id }
 //   GET  /api/export?request_id= → 진행 상황 (최대 약 20초 기다림). 끝나면 download_url
 import { GitHubClient } from '../../web/js/github.js';
 import { NOT_CONFIGURED, runnerConfigured, startRun, waitRun } from './actions-runner.js';
@@ -31,7 +31,8 @@ export async function exportApi(req, env) {
     const gh = new GitHubClient({ token: r.token, owner, repo, apiBase: env.GITHUB_API_BASE, headers: { 'User-Agent': 'godot-web-editor-worker' } });
     const sha = await gh.getBranchHead(branch).catch(() => null);
     if (!sha) return error(404, `저장소나 브랜치를 읽을 수 없습니다: ${owner}/${repo}@${branch}`);
-    const result = await startRun(env, { repo: `${owner}/${repo}`, sha, mode: 'export', userId: user.id, origin, waitMs: 0 });
+    const mode = body.mode === 'live' ? 'live' : 'export';
+    const result = await startRun(env, { repo: `${owner}/${repo}`, branch, sha, mode, userId: user.id, origin, waitMs: 0 });
     return json({ project: `${owner}/${repo}@${branch}`, commit: sha, ...result });
   } catch (e) {
     return error(400, e.message);

@@ -109,6 +109,15 @@ jobs:
       - run: npm ci
         if: steps.cfg.outputs.skip != 'true'
         working-directory: worker
+      - name: 실시간 플레이 저장소 (R2 버킷, 없으면 만듦)
+        if: steps.cfg.outputs.skip != 'true'
+        working-directory: worker
+        run: |
+          if npx wrangler r2 bucket list 2>/dev/null | grep -q 'godotweb-live'; then
+            echo "R2 버킷 godotweb-live 있음"
+          else
+            npx wrangler r2 bucket create godotweb-live
+          fi
       - name: 배포
         if: steps.cfg.outputs.skip != 'true'
         working-directory: worker
@@ -118,6 +127,10 @@ jobs:
             --var "GITHUB_APP_SLUG:${{ vars.GH_APP_SLUG }}" \
             --var "GITHUB_APP_ID:${{ vars.GH_APP_ID }}" \
             --var "RUNNER_REPO:${{ vars.RUNNER_REPO }}"
+      - name: 배포 (실시간 플레이 페이지, 별도 주소)
+        if: steps.cfg.outputs.skip != 'true'
+        working-directory: worker
+        run: npx wrangler deploy -c wrangler.play.toml
       - name: 비밀값 등록 (GitHub App client secret)
         if: steps.cfg.outputs.skip != 'true' && env.GH_APP_CLIENT_SECRET != ''
         working-directory: worker

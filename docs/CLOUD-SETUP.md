@@ -171,12 +171,35 @@ func test_jump(t):
 - 사용자 GitHub 토큰은 Actions로 넘어가지 않는다.
 - 입력값(저장소, SHA, 필터)은 워크플로에서 형식을 검사한다.
 
+## 실시간 플레이 (play_link)
+에디터 없이 게임만 띄우고, 저장소의 텍스트 파일 변경을 게임 안에서 바로 덮어쓰는 기능이다. 사용법은 [사용자 매뉴얼 9장](USER-GUIDE.md#9-실시간-플레이-사양-낮은-pc휴대폰).
+
+```
+실행기(live 모드): GweLive autoload를 넣고 스크립트·씬을 텍스트 그대로 Web 내보내기
+   └ 엔진(Godot 버전마다 하나)과 게임 .pck, 파일 목록(blob SHA)을 Worker 업로드 주소로 → R2(godotweb-live)
+플레이 페이지(별도 Worker godotplay, 다른 주소): R2에서 엔진·게임을 받아 실행
+   └ godotweb의 /api/live/patch 로 "기본 빌드 이후 바뀐 텍스트 파일"을 받아 게임 안에서 패치 팩으로 덮어쓰고 씬 다시 시작
+```
+
+- 코드: `scripts/runner/live/`(GweLive, 빌드 스크립트), `worker/src/live.js`(업로드·변경분), `worker/src/play.js`(플레이 페이지)
+- 변경 단계: 바로 적용(.gd·.tscn·.tres 등) / 새로고침(class_name 변경, 전역 클래스 목록을 다시 만들어 넣음) / 새 빌드(이미지·사운드, project.godot 등)
+- 업로드 주소는 빌드 id 서명(`X-Upload-Token`)이 있어야 쓸 수 있다. 실행기에 Cloudflare 토큰을 주지 않는다
+- 플레이 링크 토큰(7일)에는 저장소·브랜치·빌드 id가 들어 있고, 변경분은 앱 설치 토큰(그 저장소만, contents:read)으로 읽는다
+
+**설정 (처음 한 번)**
+1. 배포 워크플로가 R2 버킷 `godotweb-live`를 만들고 플레이 Worker(`godotplay`)도 배포한다. Cloudflare API 토큰에 **Workers R2 Storage: Edit** 권한이 있어야 한다 ("Edit Cloudflare Workers" 템플릿에 포함).
+2. 앱 권한에 **Contents: Read**가 있어야 한다 (이미 Read and write).
+3. 비공개 실행기 저장소의 `.github/workflows/godot-runner.yml`을 [`runner-template/godot-runner.yml`](../runner-template/godot-runner.yml) 최신 내용으로 바꾼다 (live 선택지와 upload_url, upload_token 입력). **이 저장소의 재사용 워크플로가 main에 들어간 뒤에** 바꿔야 한다.
+4. 플레이 주소는 에디터 주소의 `godotweb.`을 `godotplay.`로 바꾼 것이다. 다르면 Worker 변수 `PLAY_ORIGIN`을 넣는다.
+
 ## 로컬 개발과 테스트
 ```bash
 scripts/build-worker.sh           # dist-worker/ 빌드 (Godot 웹 에디터 zip은 .cache/에 보관)
 cd worker && npm ci
 npm test                          # Worker 통합 테스트: wrangler dev + 가짜 GitHub(OAuth 포함), MCP 인가·도구·탭 중계
 cd .. && node tests/e2e-cloud.mjs # 브라우저 e2e: 로그인 → 에디터 → 자동 커밋 → 토큰 갱신 → MCP로 에디터 조종 → 로그아웃
+# 실시간 플레이 e2e (진짜 Godot과 웹 템플릿 필요)
+GODOT_BIN=... GODOT_TEMPLATES=... node tests/e2e-live.mjs
 ```
 
 `wrangler dev`를 직접 띄울 때는 아래처럼 실행한다.

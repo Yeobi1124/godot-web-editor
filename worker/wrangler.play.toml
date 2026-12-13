@@ -1,0 +1,10 @@
+# 실시간 플레이 페이지 (에디터와 다른 주소). 게임 코드가 에디터의 로그인 쿠키에 닿지 않도록 분리한다.
+# 배포: npx wrangler deploy -c wrangler.play.toml  (.github/workflows/worker.yml이 함께 배포)
+name = "godotplay"
+main = "src/play.js"
+compatibility_date = "2026-06-01"
+preview_urls = false
+
+[[r2_buckets]]
+binding = "LIVE"
+bucket_name = "godotweb-live"

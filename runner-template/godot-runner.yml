@@ -18,9 +18,9 @@ on:
         description: '커밋 SHA'
         required: true
       mode:
-        description: 'test, check 또는 export(웹 빌드)'
+        description: 'test, check, export(웹 빌드), live(실시간 플레이 빌드)'
         type: choice
-        options: [test, check, export]
+        options: [test, check, export, live]
         default: test
       filter:
         description: '테스트 파일 이름 필터 (test 모드)'
@@ -28,6 +28,12 @@ on:
       request_id:
         description: 'Worker가 결과를 찾을 때 쓰는 id'
         required: true
+      upload_url:
+        description: '라이브 빌드 결과를 올릴 주소 (live)'
+        default: ''
+      upload_token:
+        description: '그 주소용 서명 (live)'
+        default: ''
 
 permissions:
   contents: read
@@ -40,6 +46,8 @@ jobs:
       sha: ${{ inputs.sha }}
       mode: ${{ inputs.mode }}
       filter: ${{ inputs.filter }}
+      upload_url: ${{ inputs.upload_url }}
+      upload_token: ${{ inputs.upload_token }}
       app_id: ${{ vars.GH_APP_ID }}
     secrets:
       app_private_key: ${{ secrets.GH_APP_PRIVATE_KEY }}

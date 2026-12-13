@@ -140,6 +140,7 @@ export class FakeGitHub {
   #authorized(header) {
     if (header === `Bearer ${this.token}`) return true;
     const t = header?.startsWith('Bearer ') ? header.slice(7) : null;
+    if (t && this.app?.tokens.has(t)) return true; // 앱 설치 토큰 (실시간 플레이가 게임 저장소를 읽을 때)
     const exp = t && this.oauth?.access.get(t);
     return !!exp && exp > Date.now();
   }

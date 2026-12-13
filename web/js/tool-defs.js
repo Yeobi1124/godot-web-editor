@@ -177,6 +177,18 @@ export const TOOL_DEFS = [
     needsEditor: false,
   },
   {
+    name: 'play_link',
+    title: '실시간 플레이 링크',
+    description:
+      '게임을 가볍게 플레이할 수 있는 링크(play_url)를 만든다. 에디터 없이 게임만 실행되므로 사양이 낮은 PC나 휴대폰에서도 열 수 있고, ' +
+      '그 뒤 저장소의 .gd/.tscn/.tres 같은 텍스트 파일을 고치면 플레이 화면의 "적용"으로 수 초 안에 반영된다(씬을 다시 시작). ' +
+      '이미지·사운드 추가, project.godot 변경은 새 빌드가 필요하다(플레이 화면에서 "새 빌드"). 링크는 7일간 유효하다. ' +
+      '빌드는 GitHub Actions에서 1~4분 걸린다. 시간 안에 끝나지 않으면 status: running과 request_id를 돌려주니, 잠시 뒤 request_id로 다시 호출하라.',
+    inputSchema: { properties: { request_id: { type: 'string', description: '이전 호출이 돌려준 request_id' } } },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    needsEditor: false,
+  },
+  {
     name: 'sync_now',
     title: '지금 저장',
     description: '열린 씬을 저장하고, 아직 올라가지 않은 변경을 즉시 GitHub에 커밋한다. 자동 저장을 기다리지 않을 때 쓴다.',

@@ -54,6 +54,42 @@ jobs:
       - name: 에디터 동작 (동기화, AI 도구, 원격 반영, 게임 실행, 새로고침)
         if: success() || failure()
         run: node tests/e2e-editor.mjs test-results
+      - name: Godot 캐시 (실시간 플레이)
+        id: godot-cache
+        if: success() || failure()
+        uses: actions/cache@v4
+        with:
+          path: ~/godot
+          key: godot-${{ env.GODOT_VERSION }}-linux
+      - name: Godot 내려받기
+        if: (success() || failure()) && steps.godot-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/godot && cd ~/godot
+          curl -fsSL --retry 3 -o g.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          unzip -q g.zip && rm g.zip
+      - name: 웹 템플릿 캐시
+        id: tpl-cache
+        if: success() || failure()
+        uses: actions/cache@v4
+        with:
+          path: ~/gwe-templates
+          key: godot-web-templates-${{ env.GODOT_VERSION }}
+      - name: 웹 템플릿 받기
+        if: (success() || failure()) && steps.tpl-cache.outputs.cache-hit != 'true'
+        run: |
+          dir=~/gwe-templates/godot/export_templates/${GODOT_VERSION}.stable
+          base="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
+          tpz="Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o "$tpz" "$base/$tpz"
+          curl -fsSL --retry 3 -o SHA512-SUMS.txt "$base/SHA512-SUMS.txt"
+          grep " $tpz\$" SHA512-SUMS.txt | sha512sum -c -
+          mkdir -p "$dir"
+          unzip -j -o "$tpz" templates/version.txt templates/web_nothreads_release.zip -d "$dir"
+          rm "$tpz"
+      - name: 실시간 플레이 (진짜 Godot 라이브 빌드 → 플레이 페이지 → 변경 적용)
+        if: success() || failure()
+        run: GODOT_BIN=~/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64 GODOT_TEMPLATES=~/gwe-templates node tests/e2e-live.mjs test-results
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

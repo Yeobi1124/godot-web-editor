@@ -191,6 +191,23 @@ function bindToolbar({ api, sync, panel }) {
       btn.disabled = false;
     }
   });
+  $('#btn-play-link').addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget;
+    $('#settings').close();
+    btn.disabled = true;
+    toast('플레이 빌드를 시작했습니다. 처음은 GitHub Actions에서 1~4분 걸립니다…', 'info', 8000);
+    try {
+      let r = await api.call('play_link');
+      while (r.status === 'running') r = await api.call('play_link', { request_id: r.request_id });
+      if (!r.ok || !r.play_url) throw new Error(r.error || '빌드에 실패했습니다' + (r.run_url ? ` (${r.run_url})` : ''));
+      window.open(r.play_url, '_blank', 'noopener');
+      toast('플레이 링크를 새 탭으로 열었습니다. 링크는 7일간 쓸 수 있습니다.', 'info', 10000);
+    } catch (e) {
+      toast(`플레이 링크 실패: ${e.message}`, 'error', 10000);
+    } finally {
+      btn.disabled = false;
+    }
+  });
   $('#settings-close').addEventListener('click', () => $('#settings').close());
 }
 

@@ -257,21 +257,24 @@ export class ProjectAPI extends EventTarget {
     this.#on('check_scripts', async () => this.#runRunner('check', ''));
 
     // 웹 빌드는 항상 Worker → GitHub Actions (브라우저의 웹 에디터에는 내보내기 템플릿이 없음)
-    this.#on('export_web', async ({ request_id }) => {
+    // 웹 빌드·실시간 플레이 빌드는 항상 Worker → GitHub Actions (브라우저의 웹 에디터에는 내보내기 템플릿이 없음)
+    const actionsBuild = (mode) => async ({ request_id }) => {
       let r;
       if (request_id) {
         r = await exportRequest('GET', `?request_id=${encodeURIComponent(request_id)}`);
       } else {
         if (this.sync.status.pending.length) {
           if (this.bridge.ready) await this.bridge.call('save_all').catch(() => {});
-          await this.sync.push('웹 빌드 전 저장');
+          await this.sync.push(mode === 'live' ? '플레이 빌드 전 저장' : '웹 빌드 전 저장');
         }
-        r = await exportRequest('POST', '', { project: `${this.info.owner}/${this.info.repo}@${this.info.branch}` });
+        r = await exportRequest('POST', '', { project: `${this.info.owner}/${this.info.repo}@${this.info.branch}`, mode });
       }
       const end = Date.now() + 100000;
       while (r.status === 'running' && Date.now() < end) r = await exportRequest('GET', `?request_id=${encodeURIComponent(r.request_id)}`);
       return r;
-    });
+    };
+    this.#on('export_web', actionsBuild('export'));
+    this.#on('play_link', actionsBuild('live'));
 
     this.#on('sync_now', async ({ message }) => {
       if (this.bridge.ready) await this.bridge.call('save_all').catch(() => {});

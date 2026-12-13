@@ -3,6 +3,7 @@
 // 웹 에디터가 열려 있지 않을 때 쓴다. 실행 기록은 run-name "gwe <request_id>"로 찾는다.
 import { appConfigured, installationToken } from './github-app.js';
 import { error, githubFetch, hmac, randomToken } from './http.js';
+import { livePlayUrl, prepareLiveBuild } from './live.js';
 
 const WORKFLOW = 'godot-runner.yml';
 const WAIT_MS = 100000; // MCP 호출 한 번에 기다리는 최대 시간
@@ -125,6 +126,10 @@ export async function waitRun(env, requestId, { userId, origin, token = null, de
   const result = await readResult(env, tok, run);
   if (!result) return { ok: false, status: 'completed', request_id: requestId, run_url: run.html_url, error: `실행 결과를 찾지 못했습니다 (결론: ${run.conclusion}). 실행 기록을 확인하세요.` };
   const out = { ...result, status: 'completed', where: 'github-actions', request_id: requestId, run_url: run.html_url };
+  if (result.mode === 'live' && result.ok) {
+    out.play_url = await livePlayUrl(env, origin, requestId);
+    if (!out.play_url) Object.assign(out, { ok: false, error: '빌드는 끝났지만 결과가 올라오지 않았습니다. 실행 기록을 확인하세요.' });
+  }
   if (result.mode === 'export' && result.ok) {
     const artifact = await findArtifact(env, tok, run);
     if (artifact) {
@@ -139,8 +144,8 @@ export async function waitRun(env, requestId, { userId, origin, token = null, de
 }
 
 /** 새 실행 시작 → 기다리기 (waitMs: 기다릴 최대 시간, 0이면 바로 running으로 돌려줌) */
-export const RUNNER_MODES = ['test', 'check', 'export'];
-export async function startRun(env, { repo, sha, mode, filter = '', userId, origin, waitMs: wait = waitMs(env) }) {
+export const RUNNER_MODES = ['test', 'check', 'export', 'live'];
+export async function startRun(env, { repo, sha, branch, mode, filter = '', userId, origin, waitMs: wait = waitMs(env) }) {
   if (!RUNNER_MODES.includes(mode)) throw new Error(`알 수 없는 실행 종류: ${mode}`);
   if (filter && !/^[A-Za-z0-9_.-]*$/.test(filter)) throw new Error('filter에는 영문, 숫자, _ . - 만 쓸 수 있습니다');
   if (userId == null) throw new Error('사용자를 알 수 없습니다');
@@ -150,7 +155,10 @@ export async function startRun(env, { repo, sha, mode, filter = '', userId, orig
   await api(env, token, `/repos/${env.RUNNER_REPO}/actions/workflows/${WORKFLOW}/dispatches`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ref: env.RUNNER_REF || 'main', inputs: { repo, sha, mode, filter, request_id: requestId } }),
+    body: JSON.stringify({
+      ref: env.RUNNER_REF || 'main',
+      inputs: { repo, sha, mode, filter, request_id: requestId, ...(mode === 'live' ? await prepareLiveBuild(env, origin, requestId, { repo, branch, userId }) : {}) },
+    }),
   });
   return waitRun(env, requestId, { userId, origin, token, deadline });
 }
