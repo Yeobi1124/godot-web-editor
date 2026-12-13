@@ -12,7 +12,8 @@ import { callback, login, logout, me } from './auth.js';
 import { download, startRun, waitRun } from './actions-runner.js';
 import { engineWasm } from './engine.js';
 import { exportApi } from './export-api.js';
-import { liveApi, liveUpload, repoHead } from './live.js';
+import { liveApi, livePlayer, liveUpload, repoHead } from './live.js';
+import { hubFor } from './hub.js';
 import { proxy } from './github-proxy.js';
 import { error, withSecurityHeaders } from './http.js';
 import { live, mcp } from './mcp.js';
@@ -43,6 +44,7 @@ async function route(req, env, ctx) {
   if (pathname === '/godot.editor.wasm') return engineWasm(req, env, ctx);
   if (pathname === '/mcp') return mcp(req, env);
   if (pathname === '/live') return live(req, env);
+  if (pathname === '/live/player') return livePlayer(req, env, hubFor);
   if (pathname.startsWith('/.well-known/oauth-protected-resource')) return req.method === 'OPTIONS' ? preflight() : resourceMetadata(req);
   if (pathname.startsWith('/.well-known/oauth-authorization-server')) return req.method === 'OPTIONS' ? preflight() : serverMetadata(req);
   if (pathname === '/oauth/register') return req.method === 'OPTIONS' ? preflight() : register(req, env);

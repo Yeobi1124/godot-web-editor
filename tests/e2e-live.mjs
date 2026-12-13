@@ -166,6 +166,28 @@ await t.run(async () => {
   check('새 빌드 기준으로 최신', !!fresh, await stateText());
   await page.screenshot({ path: join(OUT, 'live-3-rebuilt.png') });
 
+  // 8. Claude 연동 (P2): 플레이 화면이 Hub에 붙고, play_* 도구와 커밋 알림이 동작
+  const connected = await waitFor(() => page.evaluate(() => document.getElementById('claude').dataset.on === '1'), 20000);
+  check('플레이 화면이 Claude(Hub)에 연결됨', !!connected);
+  const shot = await t.mcpCall(token, 'play_screenshot', { project: 'tester/game@main', max_width: 640 });
+  const img = shot.content?.[0];
+  check('play_screenshot: 실행 중인 게임 화면', img?.type === 'image' && img.data.length > 1000, `${img?.data?.length ?? 0}자`);
+  if (img?.data) writeFileSync(join(OUT, 'live-4-play-screenshot.png'), Buffer.from(img.data, 'base64'));
+  t0 = Date.now();
+  const w = await t.mcpCall(token, 'write_files', { project: 'tester/game@main', files: [{ path: 'main.gd', content: mainGd('v5', 'Helper.hi()') }] });
+  check('Claude가 GitHub에 바로 씀 (에디터 없음)', !!w.data?.commit, w.content?.[0]?.text?.slice(0, 120));
+  const pushed = await waitFor(async () => (await logText()).includes('STATE msg=v5'), 20000, 100);
+  check('커밋 알림 → 플레이 화면이 자동으로 적용 (버튼 없이)', !!pushed, `${Date.now() - t0}ms`);
+  gh.commit({ 'main.gd': mainGd('v6', 'Helper.hi()') }, '다른 곳에서 커밋');
+  t0 = Date.now();
+  const rl = await t.mcpCall(token, 'play_reload', { project: 'tester/game@main' });
+  check('play_reload: 변경 적용 결과', rl.data?.applied === true && rl.data?.ok === true && rl.data?.tier === 'hot', `${Date.now() - t0}ms ${rl.content?.[0]?.text?.slice(0, 160)}`);
+  const lg = await t.mcpCall(token, 'play_logs', { project: 'tester/game@main' });
+  check('play_logs: 게임 출력', lg.data?.lines?.some((l) => l.includes('STATE msg=v6')), (lg.data?.lines ?? []).slice(-2).join(' | '));
+  const bad = await t.mcpCall(token, 'write_files', { project: 'tester/game@main', files: [{ path: 'main.gd', content: `${mainGd('v7')}\nfunc oops(:\n` }] });
+  const rlBad = await t.mcpCall(token, 'play_reload', { project: 'tester/game@main' });
+  check('play_reload: 문법 오류를 파일·줄로 알려 줌', !!bad.data?.commit && rlBad.data?.applied === false && /main\.gd/.test(JSON.stringify(rlBad.data?.errors ?? [])), rlBad.content?.[0]?.text?.slice(0, 200));
+
   check('빌드 2번 (처음 + 새 빌드)', builds.length === 2, builds.map((b) => `${b.ms}ms`).join(', '));
   check('플레이 페이지 JS 오류 없음', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '));
   await sleep(200);

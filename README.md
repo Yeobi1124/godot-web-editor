@@ -51,7 +51,7 @@ await godotAI.run(); await godotAI.logs({ level: 'error' }); await godotAI.stop(
 ```
 
 도구 목록: `get_status`, `list_files`, `read_file`, `write_files`, `delete_files`, `get_editor_state`,
-`open_scene`, `set_main_screen`, `screenshot`, `run_project`, `stop_project`, `get_logs`, `run_tests`, `check_scripts`, `export_web`, `play_link`, `sync_now`, `pull_remote`
+`open_scene`, `set_main_screen`, `screenshot`, `run_project`, `stop_project`, `get_logs`, `run_tests`, `check_scripts`, `export_web`, `play_link`, `play_reload`, `play_logs`, `play_screenshot`, `sync_now`, `pull_remote`
 (`run_tests`/`check_scripts`는 에디터가 열려 있으면 브라우저에서, 없으면 GitHub Actions에서 실행. `export_web`(웹 빌드 zip 링크)과 `play_link`(에디터 없이 게임만 띄우고 코드 변경을 몇 초 안에 반영하는 실시간 플레이 링크)는 항상 Actions: [테스트 실행기](docs/CLOUD-SETUP.md#테스트-실행기-run_tests-check_scripts-export_web))
 
 ## 알아둘 점

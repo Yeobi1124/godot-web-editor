@@ -23,6 +23,9 @@ const SLOW_TOOLS = new Set(['screenshot', 'run_project', 'write_files', 'sync_no
 const RUNNER_TOOLS = new Set(['run_tests', 'check_scripts']);
 // 에디터가 열려 있어도 항상 Actions에서 (브라우저의 웹 에디터에는 내보내기 템플릿이 없음)
 const ACTIONS_ONLY = new Set(['export_web', 'play_link']);
+// 실시간 플레이 화면으로 가는 도구
+const PLAYER_TOOLS = new Set(['play_reload', 'play_logs', 'play_screenshot']);
+const GITHUB_WRITES = new Set(['write_files', 'delete_files']);
 const RUNNER_MODE = { run_tests: 'test', check_scripts: 'check', export_web: 'export', play_link: 'live' };
 const toolTimeout = (name) => (RUNNER_TOOLS.has(name) ? 150000 : SLOW_TOOLS.has(name) ? 60000 : 30000);
 const USER_AGENT = 'godot-web-editor-worker';
@@ -112,6 +115,14 @@ async function callTool(env, origin, { user, session }, name, rawArgs) {
     project.branch = repo.default_branch || 'main';
   }
 
+  if (PLAYER_TOOLS.has(name)) {
+    const r = await hub.callPlayer(project ? keyOf(project) : null, name, args, 30000);
+    if (r.handled) return r.result;
+    return errorResult(
+      `실시간 플레이 화면이 열려 있지 않습니다${project ? ` (${keyOf(project)})` : ''}. play_link로 링크를 만들어 브라우저에서 열어 주세요.` +
+        (r.players.length ? ` 지금 열린 플레이 화면: ${r.players.join(', ')}` : ''),
+    );
+  }
   const skipTab = ACTIONS_ONLY.has(name) || (args.request_id && RUNNER_TOOLS.has(name));
   const summary = skipTab && !project ? await hub.summary() : null;
   const viaTab = skipTab ? { handled: false, defaultProject: summary ? (summary.tabs[0]?.project ?? summary.lastProject) : null } : await hub.callTool(project ? keyOf(project) : null, name, args, toolTimeout(name));
@@ -126,6 +137,7 @@ async function callTool(env, origin, { user, session }, name, rawArgs) {
     new GitHubBackend({ token, apiBase: env.GITHUB_API_BASE, headers: { 'User-Agent': USER_AGENT } }).call(name, args, target),
   );
   if (name === 'get_status') result.editor_url = origin;
+  if (GITHUB_WRITES.has(name) && result?.commit) await hub.notifyChanged(keyOf(target), result.commit).catch(() => {});
   return toMcpContent(result);
 }
 

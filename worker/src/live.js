@@ -283,3 +283,16 @@ export async function liveApi(req, env, { startLive, waitLive }) {
     return cors(env, req, error(e.status ?? 400, e.message));
   }
 }
+
+/** GET /live/player?t=  플레이 화면의 WebSocket → 그 사용자의 Hub (player 역할) */
+export async function livePlayer(req, env, hubFor) {
+  if (req.headers.get('Upgrade') !== 'websocket') return error(426, 'WebSocket이 필요합니다');
+  const url = new URL(req.url);
+  const origin = req.headers.get('Origin');
+  if (origin !== playOrigin(env, url.origin)) return error(403, '허용되지 않은 Origin');
+  const tok = await verifyPlayToken(env, url.searchParams.get('t'));
+  if (!tok) return error(401, '플레이 링크가 만료되었거나 잘못되었습니다');
+  const headers = new Headers(req.headers);
+  headers.set('X-Gwe-Player', `${tok.r}@${tok.br}`);
+  return hubFor(env, { id: tok.u }).fetch(new Request(req, { headers }));
+}
