@@ -25,6 +25,9 @@ const IGNORE = [/\.uid$/i, /^\.git/, /^\.github\//, /^docs?\//i, /^README/i, /^L
 // 다시 빌드가 필요한 텍스트 파일
 const REBUILD_TEXT = [/^project\.godot$/, /^export_presets\.cfg$/, /\.import$/, /\.gdextension$/, /^addons\/[^/]+\/plugin\.cfg$/];
 const RUNTIME_FILES = new Set(['index.js', 'index.wasm', 'index.audio.worklet.js', 'index.audio.position.worklet.js']);
+// 보관: 저장소마다 최근 빌드 몇 개만 남긴다. 나머지는 R2 수명 규칙이 builds/ 를 8일 뒤 지운다 (worker.yml)
+export const KEEP_BUILDS = 3;
+const MAX_TS = 9999999999999;
 
 export const liveConfigured = (env) => !!env.LIVE;
 export const playOrigin = (env, origin) => env.PLAY_ORIGIN || origin.replace('://godotweb.', '://godotplay.');
@@ -36,8 +39,30 @@ export const uploadToken = (env, buildId) => hmac(env, 'live-upload', buildId);
 /** 실행 전에 빌드 정보(저장소·브랜치·사용자)를 기록해 둔다. 업로드 주소와 서명을 돌려준다 */
 export async function prepareLiveBuild(env, origin, buildId, { repo, branch, userId }) {
   if (!liveConfigured(env)) throw new Error('실시간 플레이 저장소(R2 LIVE)가 설정되지 않았습니다. docs/CLOUD-SETUP.md를 확인하세요.');
-  await env.LIVE.put(`builds/${buildId}/meta.json`, JSON.stringify({ repo, branch, userId, created: Date.now() }));
+  const now = Date.now();
+  await env.LIVE.put(`builds/${buildId}/meta.json`, JSON.stringify({ repo, branch, userId, created: now }));
+  // 저장소별 목록 (최신이 먼저 나오도록 시간을 뒤집은 이름)
+  await env.LIVE.put(`${indexPrefix(repo)}${String(MAX_TS - now).padStart(13, '0')}_${buildId}`, '');
+  await pruneBuilds(env, repo);
   return { upload_url: `${origin}/internal/live/${buildId}`, upload_token: await uploadToken(env, buildId) };
+}
+
+const indexPrefix = (repo) => `builds/_index/${repo.toLowerCase().replace('/', '__')}/`;
+
+/** 저장소의 빌드 중 최근 KEEP_BUILDS개만 남기고 지운다. 지운 빌드 id 목록 */
+export async function pruneBuilds(env, repo, keep = KEEP_BUILDS) {
+  const listed = await env.LIVE.list({ prefix: indexPrefix(repo), limit: 100 });
+  const old = listed.objects.slice(keep);
+  const removed = [];
+  for (const marker of old) {
+    const id = marker.key.split('_').pop();
+    if (!/^[A-Za-z0-9]{24}$/.test(id)) continue;
+    const files = await env.LIVE.list({ prefix: `builds/${id}/` });
+    await env.LIVE.delete([...files.objects.map((o) => o.key), marker.key]);
+    manifestCache.delete(id);
+    removed.push(id);
+  }
+  return removed;
 }
 
 export async function liveUpload(req, env) {
