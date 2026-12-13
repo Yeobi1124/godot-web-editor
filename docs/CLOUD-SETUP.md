@@ -117,10 +117,15 @@ claude mcp add --transport http godot https://godotweb.<하위도메인>.workers
 
 연결은 30일 동안 쓰지 않으면 만료된다(쓰는 동안은 자동 갱신). 만료되거나 GitHub 로그인이 끝나면 커넥터를 다시 연결한다.
 
-## 테스트 실행기 (run_tests, check_scripts)
-Claude가 MCP 도구로 테스트를 돌리고 스크립트 오류를 검사한다.
+## 테스트 실행기 (run_tests, check_scripts, export_web)
+Claude가 MCP 도구로 테스트를 돌리고 스크립트 오류를 검사하고, 웹 빌드를 만든다.
 - **`run_tests`**: `tests/test_*.gd`의 `test_` 함수를 실행한다. 함수는 assert 도우미 `t`를 받는다.
 - **`check_scripts`**: 모든 `.gd`를 다시 읽어 파싱 오류를 파일·줄로 알려 준다.
+- **`export_web`**: Web(HTML5)으로 내보내 zip 다운로드 링크를 준다. 항상 Actions에서 돈다(에디터 설정의 "웹 빌드 받기" 버튼도 같음).
+  - 내보내기 템플릿은 공식 릴리스의 SHA512로 확인한 뒤 웹용만 꺼내 캐시한다.
+  - `export_presets.cfg`에 Web 프리셋이 없으면 싱글스레드 기본 프리셋을 쓴다 (`scripts/runner/web_export.py`).
+  - 결과는 실행기 저장소의 아티팩트(`web-build`, 2일 보관)로 남는다. 다운로드 링크(`/download/<request_id>`)는 서명과 만료(24시간)가 있고, Worker가 아티팩트 zip 주소로 넘겨 준다.
+- `request_id`에는 시작한 사용자의 서명이 들어 있다. 다른 사용자는 그 id로 결과를 받을 수 없다.
 
 ```gdscript
 # tests/test_player.gd
@@ -147,7 +152,7 @@ func test_jump(t):
 실제 로직은 이 저장소의 재사용 워크플로(`.github/workflows/godot-runner.yml`)에 있고, 비공개 저장소에는 그것을 부르는 파일 하나만 둔다.
 
 1. GitHub에서 **비공개** 저장소를 만든다. 예: `godot-web-editor-runner`
-2. 그 저장소에 [`runner-template/godot-runner.yml`](../runner-template/godot-runner.yml)을 `.github/workflows/godot-runner.yml`로 넣는다. 파일 이름은 바꾸지 않는다.
+2. 그 저장소에 [`runner-template/godot-runner.yml`](../runner-template/godot-runner.yml)을 `.github/workflows/godot-runner.yml`로 넣는다. 파일 이름은 바꾸지 않는다. 이 템플릿이 바뀌면(예: 실행 종류 추가) 실행기 저장소의 파일도 같이 바꾼다.
 3. GitHub App 설정 → Permissions → Repository permissions → **Actions: Read and write** → Save. 설치 화면에 뜨는 권한 변경 요청을 **승인**한다.
 4. 앱 설치 대상에 **비공개 실행기 저장소**를 추가한다.
 5. **비공개 실행기 저장소**의 Settings → Secrets and variables → Actions

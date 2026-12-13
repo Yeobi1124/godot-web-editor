@@ -166,6 +166,17 @@ export const TOOL_DEFS = [
     needsEditor: false,
   },
   {
+    name: 'export_web',
+    title: '웹 빌드',
+    description:
+      '프로젝트를 Web(HTML5)으로 내보내 zip 다운로드 링크(index.html 포함, 24시간 유효)를 돌려준다. 배포는 사용자가 직접 한다(itch.io에 zip 업로드, GitHub Pages 등). ' +
+      '빌드는 브랜치의 마지막 커밋 기준으로 GitHub Actions에서 실행되며 1~4분 걸린다. 에디터가 열려 있으면 아직 올라가지 않은 변경을 먼저 커밋한다. ' +
+      'export_presets.cfg에 Web 프리셋이 없으면 싱글스레드 기본 설정을 쓴다. 시간 안에 끝나지 않으면 status: running과 request_id를 돌려주니, 잠시 뒤 request_id로 다시 호출하라.',
+    inputSchema: { properties: { request_id: { type: 'string', description: '이전 호출이 돌려준 request_id' } } },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    needsEditor: false,
+  },
+  {
     name: 'sync_now',
     title: '지금 저장',
     description: '열린 씬을 저장하고, 아직 올라가지 않은 변경을 즉시 GitHub에 커밋한다. 자동 저장을 기다리지 않을 때 쓴다.',

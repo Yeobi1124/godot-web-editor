@@ -173,6 +173,24 @@ function bindToolbar({ api, sync, panel }) {
     sync.resetState();
     location.reload();
   });
+  $('#btn-export-web').addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget;
+    $('#settings').close();
+    btn.disabled = true;
+    toast('웹 빌드를 시작했습니다. GitHub Actions에서 1~4분 걸립니다…', 'info', 8000);
+    try {
+      let r = await api.call('export_web');
+      while (r.status === 'running') r = await api.call('export_web', { request_id: r.request_id });
+      if (!r.ok || !r.download_url) throw new Error(r.error || '빌드에 실패했습니다' + (r.run_url ? ` (${r.run_url})` : ''));
+      const a = Object.assign(document.createElement('a'), { href: r.download_url, rel: 'noopener' });
+      a.click();
+      toast(`웹 빌드 완료: zip을 내려받습니다 (${Math.round((r.zip_bytes ?? 0) / 1e6)}MB). itch.io에 그대로 올리면 실행됩니다.`, 'info', 10000);
+    } catch (e) {
+      toast(`웹 빌드 실패: ${e.message}`, 'error', 10000);
+    } finally {
+      btn.disabled = false;
+    }
+  });
   $('#settings-close').addEventListener('click', () => $('#settings').close());
 }
 

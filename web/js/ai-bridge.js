@@ -45,6 +45,7 @@ export function installGodotAI(api) {
     logs: (opts = {}) => call('get_logs', opts),
     syncNow: (message) => call('sync_now', message ? { message } : {}),
     pull: () => call('pull_remote'),
+    exportWeb: (requestId) => call('export_web', requestId ? { request_id: requestId } : {}),
   };
   window.godotAI = Object.freeze(ai);
   return ai;

@@ -531,6 +531,76 @@ describe('테스트 실행기 (GitHub Actions / 브라우저)', () => {
     assert.ok(badId.isError);
   });
 
+  test('request_id는 시작한 사용자만: 다른 사용자는 결과를 못 받음', async () => {
+    const { access_token } = await mcpConnect();
+    let pending = null;
+    app.onDispatch = (run) => (pending = run);
+    const first = await call(access_token, 'run_tests', { project: 'tester/game' });
+    assert.equal(first.data.status, 'running');
+    assert.match(first.data.request_id, /^[A-Za-z0-9]{24}$/);
+    pending.complete({ ok: true, mode: 'test', passed: 1, total: 1, failures: [] });
+    const saved = gh.oauth.user;
+    gh.oauth.user = { id: 4242, login: 'someone-else', name: 'Other' };
+    let other;
+    try {
+      other = await mcpConnect();
+    } finally {
+      gh.oauth.user = saved;
+    }
+    const stolen = await call(other.access_token, 'run_tests', { request_id: first.data.request_id });
+    assert.ok(stolen.isError, '다른 사용자의 request_id 거부');
+    assert.match(stolen.text, /찾을 수 없습니다/);
+    const forged = await call(access_token, 'run_tests', { request_id: first.data.request_id.slice(0, 12) + 'AAAAAAAAAAAA' });
+    assert.ok(forged.isError, '서명이 틀린 id 거부');
+    const mine = await call(access_token, 'run_tests', { request_id: first.data.request_id });
+    assert.equal(mine.data.passed, 1);
+  });
+
+  test('export_web: 탭이 열려 있어도 Actions, 다운로드 링크(서명·만료) → 아티팩트 zip으로 이동', async () => {
+    const b = new Browser();
+    await b.login();
+    const tab = await openTab(b);
+    const { access_token } = await mcpConnect();
+    app.onDispatch = (run) => setTimeout(() => run.complete({ ok: true, mode: 'export', preset: 'Web', threads: false, files: ['index.html', 'index.wasm', 'index.pck'], bytes: 40e6 }), 300);
+    const r = await call(access_token, 'export_web', { project: 'tester/game@main' });
+    assert.ok(!r.isError, r.text);
+    assert.equal(app.dispatches.at(-1).inputs.mode, 'export');
+    assert.equal(r.data.status, 'completed');
+    assert.equal(r.data.zip_bytes, 12345678);
+    const link = new URL(r.data.download_url);
+    assert.equal(link.origin, base);
+    const dl = await fetch(link, { redirect: 'manual' });
+    assert.equal(dl.status, 302);
+    assert.match(dl.headers.get('Location'), /^https:\/\/blob\.example\/artifact-\d+\.zip/);
+    const tampered = new URL(link);
+    tampered.searchParams.set('exp', String(Date.now() + 10 * 24 * 3600e3));
+    assert.equal((await fetch(tampered, { redirect: 'manual' })).status, 403, '만료 시각을 바꾸면 거부');
+    const expired = await fetch(`${base}/download/${r.data.request_id}?exp=1&sig=x`, { redirect: 'manual' });
+    assert.equal(expired.status, 403);
+    tab.ws.close();
+  });
+
+  test('/api/export: 로그인 쿠키로 시작 → 진행 확인, CSRF 헤더 없으면 거부, 로그인 없으면 401', async () => {
+    const b = new Browser();
+    await b.login();
+    let pending = null;
+    app.onDispatch = (run) => (pending = run);
+    assert.equal((await fetch(`${base}/api/export`, { method: 'POST', body: '{}' })).status, 401);
+    const noHeader = await b.fetch('/api/export', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project: 'tester/game@main' }) });
+    assert.equal(noHeader.status, 403);
+    const start = await b.write('/api/export', 'POST', { project: 'tester/game@main' });
+    assert.equal(start.status, 200, await start.clone().text());
+    const s = await start.json();
+    assert.equal(s.status, 'running');
+    assert.equal(s.commit, gh.head());
+    pending.complete({ ok: true, mode: 'export', preset: 'Web', files: ['index.html'], bytes: 1 });
+    const done = await (await b.fetch(`/api/export?request_id=${s.request_id}`)).json();
+    assert.equal(done.status, 'completed');
+    assert.ok(done.download_url);
+    const bad = await b.write('/api/export', 'POST', { project: 'tester/nope@main' });
+    assert.equal(bad.status, 404);
+  });
+
   test('에디터 탭이 열려 있으면 브라우저로 (Actions 실행 없음)', async () => {
     const b = new Browser();
     await b.login();
