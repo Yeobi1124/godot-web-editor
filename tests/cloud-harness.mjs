@@ -4,7 +4,7 @@
 // E2E_MIRROR=down 이면 닫힌 포트를 미러로 넣어 Worker 조각으로 대체되는지 확인할 수 있다
 
 import { spawn } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
@@ -37,9 +37,11 @@ export const DEFAULT_PROJECT = {
 };
 
 /**
- * name: 결과 파일 접두사, ports: { web, gh, mirror }, files: 가짜 저장소의 첫 커밋
+ * name: 결과 파일 접두사, ports: { web, gh, mirror, play? }, files: 가짜 저장소의 첫 커밋
+ * app: true면 GitHub App(실행기)을 켠다 (가짜 Actions: t.app.onDispatch로 처리)
+ * ports.play가 있으면 실시간 플레이 페이지 Worker(wrangler.play.toml)도 띄운다 (같은 로컬 R2)
  */
-export async function startCloud({ name = 'e2e', ports = { web: 8090, gh: 8091, mirror: 8092 }, files = DEFAULT_PROJECT, out = process.argv[2] } = {}) {
+export async function startCloud({ name = 'e2e', ports = { web: 8090, gh: 8091, mirror: 8092 }, files = DEFAULT_PROJECT, out = process.argv[2], app: withApp = false } = {}) {
   const OUT = resolve(out ?? join(ROOT, 'test-results'));
   mkdirSync(OUT, { recursive: true });
   const BASE = `http://localhost:${ports.web}`;
@@ -56,6 +58,15 @@ export async function startCloud({ name = 'e2e', ports = { web: 8090, gh: 8091, 
   const gh = new FakeGitHub({ owner: 'tester', repo: 'game' });
   const oauth = gh.enableOAuth({ clientId: 'cid', clientSecret: 'csecret' });
   gh.requireUserAgent = true;
+  let app = null;
+  let appVars = {};
+  if (withApp) {
+    const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    app = gh.enableApp({ appId: '123', publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }), runnerRepo: 'tester/runner' });
+    appVars = { GITHUB_APP_ID: '123', GITHUB_APP_PRIVATE_KEY: privateKey.export({ type: 'pkcs1', format: 'pem' }).replace(/\n/g, '\\n'), RUNNER_REPO: 'tester/runner', RUNNER_WAIT_MS: '5000', RUNNER_POLL_MS: '500' };
+  }
+  const PLAY = ports.play ? `http://localhost:${ports.play}` : null;
+  if (PLAY) appVars.PLAY_ORIGIN = PLAY;
   gh.commit(files, 'Initial commit');
   await gh.listen(ports.gh);
 
@@ -80,7 +91,7 @@ export async function startCloud({ name = 'e2e', ports = { web: 8090, gh: 8091, 
 
   // 로컬 Worker
   const state = mkdtempSync(join(tmpdir(), `${name}-`));
-  const vars = { GITHUB_CLIENT_ID: 'cid', GITHUB_CLIENT_SECRET: 'csecret', GITHUB_APP_SLUG: 'gwe-test', GITHUB_API_BASE: GH, GITHUB_WEB_BASE: GH };
+  const vars = { GITHUB_CLIENT_ID: 'cid', GITHUB_CLIENT_SECRET: 'csecret', GITHUB_APP_SLUG: 'gwe-test', GITHUB_API_BASE: GH, GITHUB_WEB_BASE: GH, ...appVars };
   const wrangler = spawn(
     join(ROOT, 'worker/node_modules/.bin/wrangler'),
     ['dev', '--port', String(ports.web), '--ip', '127.0.0.1', '--persist-to', state, '--show-interactive-dev-session=false', '--inspector-port', '0', ...Object.entries(vars).flatMap(([k, v]) => ['--var', `${k}:${v}`])],
@@ -89,11 +100,22 @@ export async function startCloud({ name = 'e2e', ports = { web: 8090, gh: 8091, 
   let wranglerOut = '';
   wrangler.stdout.on('data', (d) => (wranglerOut += d));
   wrangler.stderr.on('data', (d) => (wranglerOut += d));
+  // 플레이 페이지 Worker: 같은 --persist-to 로 로컬 R2를 같이 쓴다
+  const playWrangler = PLAY
+    ? spawn(
+        join(ROOT, 'worker/node_modules/.bin/wrangler'),
+        ['dev', '-c', 'wrangler.play.toml', '--port', String(ports.play), '--ip', '127.0.0.1', '--persist-to', state, '--show-interactive-dev-session=false', '--inspector-port', '0'],
+        { cwd: join(ROOT, 'worker'), env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' }, stdio: ['ignore', 'pipe', 'pipe'] },
+      )
+    : null;
+  playWrangler?.stdout.on('data', (d) => (wranglerOut += d));
+  playWrangler?.stderr.on('data', (d) => (wranglerOut += d));
   const restore = () => {
     writeFileSync(manifestPath, originalManifest);
     mirror.close();
     gh.close();
     wrangler.kill('SIGINT');
+    playWrangler?.kill('SIGINT');
     rmSync(state, { recursive: true, force: true });
   };
   const up = await waitFor(async () => {
@@ -103,7 +125,16 @@ export async function startCloud({ name = 'e2e', ports = { web: 8090, gh: 8091, 
       return false;
     }
   }, 60000);
-  if (!up) {
+  const playUp =
+    !PLAY ||
+    (await waitFor(async () => {
+      try {
+        return (await fetch(`${PLAY}/`)).status === 200;
+      } catch {
+        return false;
+      }
+    }, 60000));
+  if (!up || !playUp) {
     console.error(wranglerOut);
     restore();
     throw new Error('wrangler dev가 시작되지 않았습니다');
@@ -198,7 +229,7 @@ export async function startCloud({ name = 'e2e', ports = { web: 8090, gh: 8091, 
   }
 
   return {
-    OUT, BASE, GH, gh, oauth, page, context, ai, log, check, run, loginAndOpen, mcpToken, mcpCall,
+    OUT, BASE, GH, PLAY, gh, app, oauth, page, context, browser, ai, log, check, run, loginAndOpen, mcpToken, mcpCall,
     pageErrors, consoleLines, ghRequests, mirrorHits, mirrorDown,
     wranglerOut: () => wranglerOut,
   };

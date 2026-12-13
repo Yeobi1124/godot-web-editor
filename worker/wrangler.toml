@@ -21,6 +21,11 @@ class_name = "Session"
 name = "HUBS"
 class_name = "Hub"
 
+# 실시간 플레이: 라이브 빌드(엔진, 게임 .pck, 파일 목록). 플레이 페이지 Worker(wrangler.play.toml)와 같은 버킷
+[[r2_buckets]]
+binding = "LIVE"
+bucket_name = "godotweb-live"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Session"]
@@ -38,4 +43,6 @@ GITHUB_API_BASE = "https://api.github.com"
 GITHUB_APP_ID = ""
 RUNNER_REPO = ""
 RUNNER_REF = "main"
+# 플레이 페이지 주소. 비우면 이 Worker 주소의 godotweb. 을 godotplay. 로 바꿔서 쓴다
+PLAY_ORIGIN = ""
 GITHUB_WEB_BASE = "https://github.com"

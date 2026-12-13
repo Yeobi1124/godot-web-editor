@@ -22,8 +22,8 @@ const SERVER_INFO = { name: 'godot-web-editor', title: 'Godot Web Editor', versi
 const SLOW_TOOLS = new Set(['screenshot', 'run_project', 'write_files', 'sync_now', 'pull_remote']);
 const RUNNER_TOOLS = new Set(['run_tests', 'check_scripts']);
 // 에디터가 열려 있어도 항상 Actions에서 (브라우저의 웹 에디터에는 내보내기 템플릿이 없음)
-const ACTIONS_ONLY = new Set(['export_web']);
-const RUNNER_MODE = { run_tests: 'test', check_scripts: 'check', export_web: 'export' };
+const ACTIONS_ONLY = new Set(['export_web', 'play_link']);
+const RUNNER_MODE = { run_tests: 'test', check_scripts: 'check', export_web: 'export', play_link: 'live' };
 const toolTimeout = (name) => (RUNNER_TOOLS.has(name) ? 150000 : SLOW_TOOLS.has(name) ? 60000 : 30000);
 const USER_AGENT = 'godot-web-editor-worker';
 
@@ -143,7 +143,7 @@ async function runOnActions(env, { session, user, origin }, name, args, target) 
     if (!head) throw new Error(`브랜치가 없습니다: ${keyOf(target)}`);
     return head;
   });
-  const result = await startRun(env, { repo: `${target.owner}/${target.repo}`, sha, mode: RUNNER_MODE[name], filter: args.filter ?? '', userId: user?.id, origin });
+  const result = await startRun(env, { repo: `${target.owner}/${target.repo}`, branch: target.branch, sha, mode: RUNNER_MODE[name], filter: args.filter ?? '', userId: user?.id, origin });
   return { project: keyOf(target), commit: sha, ...result };
 }
 

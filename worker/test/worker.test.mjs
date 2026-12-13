@@ -105,6 +105,7 @@ before(async () => {
     RUNNER_REPO: 'tester/runner',
     RUNNER_WAIT_MS: '4000',
     RUNNER_POLL_MS: '300',
+    PLAY_ORIGIN: 'http://play.test',
   };
   wrangler = spawn(
     join(WORKER, 'node_modules/.bin/wrangler'),
@@ -599,6 +600,95 @@ describe('테스트 실행기 (GitHub Actions / 브라우저)', () => {
     assert.ok(done.download_url);
     const bad = await b.write('/api/export', 'POST', { project: 'tester/nope@main' });
     assert.equal(bad.status, 404);
+  });
+
+  test('play_link: 라이브 빌드 → 업로드(서명) → 플레이 주소 → 변경분(바로/새로고침/새 빌드) → 새 빌드', async () => {
+    const { access_token } = await mcpConnect();
+    // 가짜 실행기: 워크플로처럼 결과물을 올리고 끝낸다
+    const upload = async (inputs, name, body, token = inputs.upload_token, method = 'PUT') =>
+      fetch(`${inputs.upload_url}/${name}`, { method, headers: { 'X-Upload-Token': token }, body: method === 'PUT' ? body : undefined });
+    let builds = 0;
+    const fakeBuild = async (run, inputs) => {
+      const tree = gh.trees.get(gh.commits.get(inputs.sha).tree);
+      const files = Object.fromEntries(Object.entries(tree));
+      const first = builds++ === 0;
+      assert.equal((await upload(inputs, 'runtime/4.7.2-nothreads-abc/index.wasm', null, inputs.upload_token, 'HEAD')).status, first ? 404 : 200, '엔진이 이미 있으면 HEAD 200');
+      if (first) {
+        assert.equal((await upload(inputs, 'runtime/4.7.2-nothreads-abc/index.wasm', 'WASM')).status, 201);
+        assert.equal((await upload(inputs, 'runtime/4.7.2-nothreads-abc/index.wasm', 'OTHER')).status, 204, '엔진은 한 번만');
+      }
+      assert.equal((await upload(inputs, 'index.pck', 'PCK', 'wrong')).status, 403, '서명이 틀리면 거부');
+      assert.equal((await upload(inputs, 'secret.txt', 'x')).status, 400, '허용된 파일 이름만');
+      assert.notEqual((await upload(inputs, '../../secret', 'x')).status, 201);
+      assert.equal((await upload(inputs, 'index.pck', 'PCK')).status, 201);
+      assert.equal((await upload(inputs, 'class_cache.cfg', 'list=[{\n"base": &"Node2D",\n"class": &"Old",\n"icon": "",\n"is_abstract": false,\n"is_tool": false,\n"language": &"GDScript",\n"path": "res://old.gd"\n}]\n')).status, 201);
+      assert.equal((await upload(inputs, 'manifest.json', JSON.stringify({ commit: inputs.sha, runtime: '4.7.2-nothreads-abc', godot: '4.7.2', config: {}, files }))).status, 201);
+      run.complete({ ok: true, mode: 'live', runtime: '4.7.2-nothreads-abc', pck_bytes: 3 });
+    };
+    app.onDispatch = (run, inputs) => setTimeout(() => fakeBuild(run, inputs).catch((e) => console.error(e)), 200);
+    gh.commit({ 'player.gd': 'extends Node2D\nconst SPEED := 100\n', 'old.gd': 'class_name Old\nextends Node2D\n' }, 'live base');
+    const r = await call(access_token, 'play_link', { project: 'tester/game@main' });
+    assert.ok(!r.isError, r.text);
+    assert.equal(app.dispatches.at(-1).inputs.mode, 'live');
+    assert.equal(r.data.status, 'completed', r.text);
+    const play = new URL(r.data.play_url);
+    assert.equal(play.origin, 'http://play.test');
+    assert.match(play.pathname, /^\/p\/[A-Za-z0-9]{24}\/$/);
+    const hash = new URLSearchParams(play.hash.slice(1));
+    assert.equal(hash.get('api'), base);
+    const t = hash.get('t');
+    const patch = async (q = '') => {
+      const res = await fetch(`${base}/api/live/patch?t=${encodeURIComponent(t)}${q}`, { headers: { Origin: 'http://play.test' } });
+      assert.equal(res.headers.get('access-control-allow-origin'), 'http://play.test', 'CORS: 플레이 주소만');
+      return { status: res.status, data: await res.json() };
+    };
+    assert.equal((await patch()).data.tier, 'none');
+    assert.equal((await fetch(`${base}/api/live/patch?t=forged.sig`)).status, 401);
+    const other = await fetch(`${base}/api/live/patch?t=${encodeURIComponent(t)}`, { headers: { Origin: 'http://evil.test' } });
+    assert.equal(other.headers.get('access-control-allow-origin'), null, '다른 주소에는 CORS 허용 안 함');
+
+    // 바로 적용: .gd/.tscn 수정 (.uid, README는 무시)
+    const h1 = gh.commit({ 'player.gd': 'extends Node2D\nconst SPEED := 250\n', 'main.tscn': '[gd_scene format=3]\n', 'player.gd.uid': 'uid://x', 'README.md': 'hi' });
+    const p1 = (await patch()).data;
+    assert.equal(p1.tier, 'hot', JSON.stringify(p1));
+    assert.equal(p1.head, h1);
+    assert.deepEqual(Object.keys(p1.files).sort(), ['res://main.tscn', 'res://player.gd']);
+    assert.match(p1.files['res://player.gd'], /SPEED := 250/);
+    assert.ok(p1.ignored.includes('player.gd.uid') && p1.ignored.includes('README.md'));
+    assert.equal((await patch(`&since=${h1}`)).data.tier, 'unchanged', '같은 커밋이면 내용 생략');
+
+    // 새로고침: class_name 추가 → 전역 클래스 목록을 다시 만들어 넣음 (기존 항목 유지)
+    gh.commit({ 'enemy.gd': '@tool\nclass_name Enemy\nextends CharacterBody2D\n' });
+    const p2 = (await patch()).data;
+    assert.equal(p2.tier, 'refresh');
+    const cache = p2.files['res://.godot/global_script_class_cache.cfg'];
+    assert.match(cache, /"class": &"Enemy"/);
+    assert.match(cache, /"base": &"CharacterBody2D"/);
+    assert.match(cache, /"is_tool": true/);
+    assert.match(cache, /"class": &"Old"/);
+
+    // 새 빌드: 이미지나 project.godot이 바뀜
+    gh.commit({ 'art/hero.png': Buffer.from([0x89, 0x50, 0x4e, 0x47]), 'project.godot': '[application]\n' });
+    const p3 = (await patch()).data;
+    assert.equal(p3.tier, 'rebuild');
+    assert.ok(p3.rebuild.includes('art/hero.png') && p3.rebuild.includes('project.godot'));
+    assert.ok(p3.files['res://player.gd'], '텍스트 변경분은 계속 같이 줌');
+
+    // 플레이 페이지의 "새 빌드": 토큰으로 시작 → 진행 확인 → 새 플레이 주소
+    const rb = await fetch(`${base}/api/live/rebuild?t=${encodeURIComponent(t)}`, { method: 'POST', headers: { Origin: 'http://play.test' } });
+    assert.equal(rb.status, 200, await rb.clone().text());
+    const started = await rb.json();
+    assert.equal(started.status, 'running');
+    assert.equal(app.dispatches.at(-1).inputs.sha, gh.head());
+    let st;
+    for (let i = 0; i < 20; i++) {
+      st = await (await fetch(`${base}/api/live/status?t=${encodeURIComponent(t)}&id=${started.request_id}`)).json();
+      if (st.status === 'completed') break;
+    }
+    assert.equal(st.status, 'completed', JSON.stringify(st));
+    assert.ok(st.play_url && st.play_url !== r.data.play_url);
+    const t2 = new URLSearchParams(new URL(st.play_url).hash.slice(1)).get('t');
+    assert.equal((await (await fetch(`${base}/api/live/patch?t=${encodeURIComponent(t2)}`)).json()).tier, 'none', '새 빌드 기준으로는 변경 없음');
   });
 
   test('에디터 탭이 열려 있으면 브라우저로 (Actions 실행 없음)', async () => {

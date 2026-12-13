@@ -7,10 +7,12 @@
 //   /mcp, /oauth/*, /.well-known/oauth-*   MCP (Claude 연결)
 //   /live              웹 에디터 탭 ↔ Hub(WebSocket)
 //   /api/export        웹 빌드 (GitHub Actions), /download/<id> 빌드 결과 zip
+//   /api/live/*, /internal/live/*   실시간 플레이 (live.js)
 import { callback, login, logout, me } from './auth.js';
-import { download } from './actions-runner.js';
+import { download, startRun, waitRun } from './actions-runner.js';
 import { engineWasm } from './engine.js';
 import { exportApi } from './export-api.js';
+import { liveApi, liveUpload, repoHead } from './live.js';
 import { proxy } from './github-proxy.js';
 import { error, withSecurityHeaders } from './http.js';
 import { live, mcp } from './mcp.js';
@@ -29,6 +31,14 @@ async function route(req, env, ctx) {
   if (pathname === '/api/repos') return repos(req, env);
   if (pathname === '/api/export') return exportApi(req, env);
   if (pathname.startsWith('/download/')) return download(req, env);
+  if (pathname.startsWith('/internal/live/')) return liveUpload(req, env);
+  if (pathname.startsWith('/api/live/')) {
+    const origin = new URL(req.url).origin;
+    return liveApi(req, env, {
+      startLive: async (tok) => startRun(env, { repo: tok.r, branch: tok.br, sha: await repoHead(env, tok), mode: 'live', userId: tok.u, origin, waitMs: 0 }),
+      waitLive: (tok, id) => waitRun(env, id, { userId: tok.u, origin, deadline: Date.now() + 20000 }),
+    });
+  }
   if (pathname.startsWith('/gh/')) return proxy(req, env);
   if (pathname === '/godot.editor.wasm') return engineWasm(req, env, ctx);
   if (pathname === '/mcp') return mcp(req, env);

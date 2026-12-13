@@ -10,6 +10,7 @@
     sw.js: 엔진 조각(GitHub Pages 미러 → Worker 정적 파일)을 이어 붙여 캐시
   project-api.js (도구 레지스트리): window.godotAI, WebMCP, AI 패널, Claude(MCP)가 공유
 탭이 없을 때: Worker가 GitHub에 바로 커밋, run_tests/check_scripts는 비공개 실행기 저장소의 GitHub Actions(재사용 워크플로 godot-runner.yml)
+실시간 플레이(play_link): 실행기가 라이브 빌드를 R2에 올리고, 별도 주소의 플레이 Worker(godotplay)가 게임을 띄운 뒤 /api/live/patch로 변경분을 받아 게임 안에서 덮어씀 (CLOUD-SETUP.md "실시간 플레이")
 ```
 
 ## 파일
