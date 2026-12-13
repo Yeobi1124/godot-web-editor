@@ -182,6 +182,9 @@ func test_jump(t):
 ```
 
 - 코드: `scripts/runner/live/`(GweLive, 빌드 스크립트), `worker/src/live.js`(업로드·변경분), `worker/src/play.js`(플레이 페이지)
+- 플레이 화면은 `wss://에디터주소/live/player?t=<플레이 토큰>`으로 그 사용자의 Hub에 "player"로 붙는다 (Origin은 플레이 주소만)
+  - `play_reload`, `play_logs`, `play_screenshot`은 Hub가 플레이 화면으로 보낸다
+  - 웹 에디터 저장(`/gh` 브랜치 이동)과 MCP의 GitHub 쓰기(`write_files`, `delete_files`) 뒤에 Hub가 그 프로젝트의 플레이 화면에 `changed`를 보내고, 화면은 자동 적용한다
 - 변경 단계: 바로 적용(.gd·.tscn·.tres 등) / 새로고침(class_name 변경, 전역 클래스 목록을 다시 만들어 넣음) / 새 빌드(이미지·사운드, project.godot 등)
 - 업로드 주소는 빌드 id 서명(`X-Upload-Token`)이 있어야 쓸 수 있다. 실행기에 Cloudflare 토큰을 주지 않는다
 - 플레이 링크 토큰(7일)에는 저장소·브랜치·빌드 id가 들어 있고, 변경분은 앱 설치 토큰(그 저장소만, contents:read)으로 읽는다

@@ -307,8 +307,8 @@ const call = async (token, name, args = {}) => {
 };
 
 /** 로그인한 브라우저 탭처럼 /live 에 붙는다 */
-async function openTab(b, project = { owner: 'tester', repo: 'game', branch: 'main' }) {
-  const ws = new WebSocket(`${base.replace('http', 'ws')}/live`, { headers: { Cookie: [...b.cookies].map(([k, v]) => `${k}=${v}`).join('; '), Origin: base } });
+async function openTab(b, project = { owner: 'tester', repo: 'game', branch: 'main' }, { url = null, origin = base } = {}) {
+  const ws = new WebSocket(url ?? `${base.replace('http', 'ws')}/live`, { headers: { ...(b ? { Cookie: [...b.cookies].map(([k, v]) => `${k}=${v}`).join('; ') } : {}), Origin: origin } });
   const messages = [];
   const waiters = [];
   ws.on('message', (d) => {
@@ -712,6 +712,65 @@ describe('테스트 실행기 (GitHub Actions / 브라우저)', () => {
     const status = async (t) => (await fetch(`${base}/api/live/patch?t=${encodeURIComponent(t)}`)).status;
     assert.equal(await status(links[0]), 404, '가장 오래된 빌드는 지워짐');
     for (const t of links.slice(1)) assert.equal(await status(t), 200, '최근 3개는 남음');
+  });
+
+  test('플레이 화면: Hub에 플레이어로 연결 → play_* 도구 전달, 커밋 알림(MCP 쓰기, 에디터 저장)', async () => {
+    const { access_token } = await mcpConnect();
+    app.onDispatch = (run, inputs) =>
+      setTimeout(async () => {
+        const put = (name, body) => fetch(`${inputs.upload_url}/${name}`, { method: 'PUT', headers: { 'X-Upload-Token': inputs.upload_token }, body });
+        const files = Object.fromEntries(Object.entries(gh.trees.get(gh.commits.get(inputs.sha).tree)));
+        await put('index.pck', 'PCK');
+        await put('class_cache.cfg', 'list=[]\n');
+        await put('manifest.json', JSON.stringify({ commit: inputs.sha, runtime: '4.7.2-nothreads-abc', godot: '4.7.2', config: {}, files }));
+        run.complete({ ok: true, mode: 'live', runtime: '4.7.2-nothreads-abc', pck_bytes: 3 });
+      }, 100);
+    let r = await call(access_token, 'play_link', { project: 'tester/game@main' });
+    for (let k = 0; k < 10 && r.data?.status === 'running'; k++) r = await call(access_token, 'play_link', { request_id: r.data.request_id });
+    const t = new URLSearchParams(new URL(r.data.play_url).hash.slice(1)).get('t');
+    const wsUrl = `${base.replace('http', 'ws')}/live/player?t=${encodeURIComponent(t)}`;
+
+    // 플레이 화면이 없으면 안내
+    const none = await call(access_token, 'play_logs', { project: 'tester/game@main' });
+    assert.ok(none.isError);
+    assert.match(none.text, /플레이 화면이 열려 있지 않습니다/);
+
+    // 다른 주소에서 온 연결, 잘못된 토큰은 거부
+    await assert.rejects(openTab(null, {}, { url: wsUrl, origin: 'http://evil.test' }));
+    await assert.rejects(openTab(null, {}, { url: `${base.replace('http', 'ws')}/live/player?t=bad.sig`, origin: 'http://play.test' }));
+
+    const player = await openTab(null, {}, { url: wsUrl, origin: 'http://play.test' });
+
+    // play_* 도구는 플레이 화면으로 (에디터 탭이 아니라)
+    const p = call(access_token, 'play_logs', { since: 0 });
+    const msg = await player.next((m) => m.type === 'call');
+    assert.equal(msg.name, 'play_logs');
+    assert.deepEqual(msg.arguments, { since: 0 });
+    player.send({ type: 'result', id: msg.id, content: [{ type: 'text', text: JSON.stringify({ lines: ['STATE v1'], last_seq: 1 }) }] });
+    assert.deepEqual((await p).data.lines, ['STATE v1']);
+    const shot = call(access_token, 'play_screenshot', { project: 'tester/game@main' });
+    const m2 = await player.next((m) => m.type === 'call');
+    player.send({ type: 'result', id: m2.id, content: [{ type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' }] });
+    assert.equal((await rpc(access_token, 'tools/list')).tools.filter((x) => x.name.startsWith('play_')).length, 4);
+    const shotR = await shot;
+    assert.equal(shotR.content[0].type, 'image');
+
+    // Claude가 GitHub에 바로 쓰면 (에디터 없음) 플레이 화면에 알림
+    const w = await call(access_token, 'write_files', { project: 'tester/game@main', files: [{ path: 'player.gd', content: 'extends Node\n' }] });
+    assert.ok(!w.isError, w.text);
+    const changed = await player.next((m) => m.type === 'changed');
+    assert.equal(changed.project, 'tester/game@main');
+    assert.equal(changed.head, gh.head());
+
+    // 웹 에디터가 저장(브랜치 이동)해도 알림
+    const b = new Browser();
+    await b.login();
+    const res = await b.write('/gh/repos/tester/game/git/refs/heads/main', 'PATCH', { sha: gh.head(), force: false });
+    assert.equal(res.status, 200, await res.clone().text());
+    const changed2 = await player.next((m) => m.type === 'changed');
+    assert.equal(changed2.project, 'tester/game@main');
+
+    player.ws.close();
   });
 
   test('에디터 탭이 열려 있으면 브라우저로 (Actions 실행 없음)', async () => {

@@ -2,7 +2,9 @@
 // 웹 에디터(web/js/github.js)가 쓰는 경로만 허용하고, 세션의 사용자 토큰을 붙여 보낸다.
 // 사용자 토큰이라 GitHub가 "이 사용자 + 앱이 설치된 저장소" 범위로 권한을 직접 검사한다.
 import { withGitHubToken } from './auth.js';
-import { error, githubFetch, isSameSiteWrite } from './http.js';
+import { error, getCookie, githubFetch, isSameSiteWrite, SESSION_COOKIE } from './http.js';
+import { hubFor } from './hub.js';
+import { sessionFor } from './session.js';
 
 const NAME = '[A-Za-z0-9_.-]+';
 const SHA = '[0-9a-f]{40}';
@@ -41,6 +43,12 @@ export async function proxy(req, env) {
     githubFetch(env, target, { token, method: req.method, body, headers: body ? { 'Content-Type': 'application/json' } : {} }),
   );
   if (upstream.status === 401 && upstream.headers.get('Set-Cookie')) return upstream; // 다시 로그인 필요
+  // 브랜치가 움직였다 (웹 에디터 저장): 그 프로젝트의 실시간 플레이 화면에 알린다
+  const ref = req.method === 'PATCH' && upstream.ok && /^\/repos\/([^/]+)\/([^/]+)\/git\/refs\/heads\/(.+)$/.exec(path);
+  if (ref) {
+    const user = await sessionFor(env, getCookie(req, SESSION_COOKIE))?.user().catch(() => null);
+    if (user) await hubFor(env, user).notifyChanged(`${ref[1]}/${ref[2]}@${decodeURIComponent(ref[3])}`).catch(() => {});
+  }
   const headers = new Headers({ 'Cache-Control': 'no-store' });
   for (const h of ['Content-Type', 'X-RateLimit-Remaining', 'X-RateLimit-Reset']) {
     const v = upstream.headers.get(h);

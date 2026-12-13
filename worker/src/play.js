@@ -78,6 +78,8 @@ const PAGE = `<!doctype html>
   #log .e { color:var(--err); } #log .w { color:var(--warn); } #log .g { color:var(--ok); }
   #loading { position:fixed; inset:36px 0 0 0; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:10px; color:var(--muted); z-index:1; }
   #loading[hidden] { display:none; }
+  #claude { font-size:11px; color:var(--muted); border:1px solid #3a434f; border-radius:9px; padding:1px 7px; }
+  #claude[data-on="1"] { color:var(--ok); border-color:var(--ok); }
   progress { width:min(320px, 80vw); }
 </style>
 </head>
@@ -91,6 +93,7 @@ const PAGE = `<!doctype html>
   <button id="restart" title="처음부터 다시 실행">처음부터</button>
   <button id="rebuild" title="이미지·사운드·project.godot이 바뀌었을 때: 새 기본 빌드 (1~4분)">새 빌드</button>
   <button id="toggle" title="로그와 알림">로그</button>
+  <span id="claude" title="Claude 연결 중…">Claude</span>
 </div>
 <div id="stage"><canvas id="canvas" tabindex="0"></canvas></div>
 <div id="loading"><div id="loadtext">게임 불러오는 중…</div><progress id="prog" max="1"></progress></div>
@@ -102,10 +105,14 @@ const PAGE = `<!doctype html>
   const T = hash.get('t'), API = hash.get('api');
   const ID = location.pathname.split('/')[2];
   const tok = (() => { try { return JSON.parse(atob(T.split('.')[0].replace(/-/g, '+').replace(/_/g, '/'))); } catch { return null; } })();
-  let head = null, applying = null, busyCheck = false, engineReady = false, needRebuild = false;
+  let head = null, applying = null, busyCheck = null, engineReady = false, needRebuild = false;
+  const logs = [];
+  let logSeq = 0;
 
   const state = (text, kind = '') => { $('state').textContent = text; $('state').className = kind; };
   const log = (text, kind = '') => {
+    logs.push({ seq: ++logSeq, text, error: kind === 'e' });
+    if (logs.length > 2000) logs.shift();
     const line = document.createElement('div');
     if (kind) line.className = kind;
     line.textContent = text;
@@ -141,37 +148,46 @@ const PAGE = `<!doctype html>
     $('rb2').onclick = rebuild;
   }
 
-  async function check(autoApply) {
-    if (busyCheck || applying) return;
-    busyCheck = true;
-    try {
-      const p = await api('/api/live/patch' + (autoApply && head ? '?since=' + head : ''));
-      if (p.tier === 'unchanged') return;
-      head = p.head;
-      const n = Object.keys(p.files || {}).length;
-      if (p.tier === 'none') { state('최신 · ' + p.head.slice(0, 7), 'ok'); return; }
-      state(describe(p) + ' · ' + p.head.slice(0, 7), p.tier === 'rebuild' ? 'warn' : '');
-      // 새 빌드가 필요해도 텍스트 변경분은 먼저 적용해 둔다
-      needRebuild = p.tier === 'rebuild';
-      if (needRebuild) showRebuild(p);
-      await apply(p);
-    } catch (e) {
-      state(e.message, 'err');
-      log('변경 확인 실패: ' + e.message, 'e');
-    } finally {
-      busyCheck = false;
-    }
+  /** 변경 확인 → 적용. 결과 요약을 돌려준다 (Claude의 play_reload에도 씀). 진행 중이면 그 결과를 같이 기다린다 */
+  function check(autoApply) {
+    if (busyCheck) return busyCheck;
+    busyCheck = (async () => {
+      try {
+        const p = await api('/api/live/patch' + (autoApply && head ? '?since=' + head : ''));
+        if (p.tier === 'unchanged') return { tier: 'none', head, note: '바뀐 것이 없습니다' };
+        head = p.head;
+        const base = { tier: p.tier, head: p.head, files: Object.keys(p.files || {}).map((f) => f.replace('res://', '')), rebuild: p.rebuild };
+        if (p.tier === 'none') { state('최신 · ' + p.head.slice(0, 7), 'ok'); return { ...base, note: '기본 빌드와 같습니다 (적용할 변경 없음)' }; }
+        state(describe(p) + ' · ' + p.head.slice(0, 7), p.tier === 'rebuild' ? 'warn' : '');
+        // 새 빌드가 필요해도 텍스트 변경분은 먼저 적용해 둔다
+        needRebuild = p.tier === 'rebuild';
+        if (needRebuild) showRebuild(p);
+        if (p.tier === 'refresh') {
+          log('클래스 이름이 바뀌어 새로고침합니다…', 'w');
+          setTimeout(() => location.reload(), 300);
+          return { ...base, note: '클래스 이름(class_name)이 바뀌어 플레이 화면을 새로고침합니다. 몇 초 뒤 play_logs로 확인하세요.' };
+        }
+        const r = await apply(p);
+        return { ...base, ...(r || {}), ...(needRebuild ? { note: '텍스트 변경은 적용했지만 이미지·사운드 등은 새 빌드가 필요합니다 (play_link)' } : {}) };
+      } catch (e) {
+        state(e.message, 'err');
+        log('변경 확인 실패: ' + e.message, 'e');
+        return { error: e.message };
+      } finally {
+        busyCheck = null;
+      }
+    })();
+    return busyCheck;
   }
 
   function apply(p) {
-    if (p.tier === 'refresh') { log('클래스 이름이 바뀌어 새로고침합니다…', 'w'); location.reload(); return Promise.resolve(); }
     const files = p.files || {};
-    if (!Object.keys(files).length || !engineReady) return Promise.resolve();
+    if (!Object.keys(files).length || !engineReady) return Promise.resolve(null);
     state('적용 중…');
     return new Promise((resolve) => {
       applying = { resolve, started: performance.now() };
       window.gweApply(JSON.stringify({ files, mode: 'hot' }));
-      setTimeout(() => { if (applying) { applying = null; state('적용 응답이 없습니다', 'err'); resolve(); } }, 20000);
+      setTimeout(() => { if (applying) { applying = null; state('적용 응답이 없습니다', 'err'); resolve({ applied: false, error: '게임이 적용에 응답하지 않습니다' }); } }, 20000);
     });
   }
 
@@ -189,7 +205,63 @@ const PAGE = `<!doctype html>
       for (const m of errs.concat(rt)) log(m, 'e');
       notice('<b>' + (r.applied ? '실행 중 오류' : '스크립트 오류 — 적용하지 않음') + '</b><br>' + errs.concat(rt).slice(0, 8).map(esc).join('<br>'));
     }
-    done?.resolve();
+    done?.resolve(r);
+  }
+
+  /* ───── Claude(MCP)와 연결: Hub에 플레이어로 붙는다 ───── */
+  function screenshot(maxWidth) {
+    if (!engineReady) return Promise.reject(new Error('게임이 아직 시작되지 않았습니다'));
+    return new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('화면 캡처 응답이 없습니다')), 10000);
+      window.gweShotDone = (data, width, height) => { clearTimeout(t); resolve({ data, width, height }); };
+      window.gweScreenshot(maxWidth || 960);
+    });
+  }
+
+  async function handleCall(name, args) {
+    if (name === 'play_reload') return { type: 'text', text: JSON.stringify(await check(false), null, 2) };
+    if (name === 'play_logs') {
+      const since = args.since || 0, limit = Math.min(args.limit || 200, 1000);
+      const sel = logs.filter((l) => l.seq > since && (args.level !== 'error' || l.error)).slice(-limit);
+      return { type: 'text', text: JSON.stringify({ lines: sel.map((l) => (l.error ? '[ERROR] ' : '') + l.text), last_seq: logSeq, state: $('state').textContent }, null, 2) };
+    }
+    if (name === 'play_screenshot') {
+      const s = await screenshot(args.max_width);
+      return { type: 'image', data: s.data, mimeType: 'image/png' };
+    }
+    throw new Error('플레이 화면에서 처리할 수 없는 도구: ' + name);
+  }
+
+  let ws = null, retry = 1000;
+  function connectHub() {
+    ws = new WebSocket(API.replace(/^http/, 'ws') + '/live/player?t=' + encodeURIComponent(T));
+    let ping = null;
+    ws.onopen = () => {
+      retry = 1000;
+      ws.send(JSON.stringify({ type: 'hello', app: { kind: 'player', build: ID } }));
+      ping = setInterval(() => ws.readyState === 1 && ws.send('{"type":"ping"}'), 30000);
+    };
+    ws.onmessage = async (ev) => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+      if (msg.type === 'welcome') { $('claude').dataset.on = '1'; $('claude').title = 'Claude 연결됨: play_reload, play_logs, play_screenshot을 쓸 수 있습니다'; }
+      else if (msg.type === 'changed') {
+        if ($('auto').checked) check(true);
+        else state('새 변경이 있습니다 · 적용을 누르세요', 'warn');
+      } else if (msg.type === 'call') {
+        let reply;
+        try { reply = { type: 'result', id: msg.id, content: [await handleCall(msg.name, msg.arguments || {})] }; }
+        catch (e) { reply = { type: 'result', id: msg.id, isError: true, content: [{ type: 'text', text: e.message }] }; }
+        if (ws.readyState === 1) ws.send(JSON.stringify(reply));
+      }
+    };
+    ws.onclose = () => {
+      clearInterval(ping);
+      $('claude').dataset.on = '';
+      $('claude').title = 'Claude 연결 끊김 (다시 연결 중)';
+      setTimeout(connectHub, retry);
+      retry = Math.min(retry * 2, 30000);
+    };
   }
 
   async function rebuild() {
@@ -214,11 +286,12 @@ const PAGE = `<!doctype html>
   $('restart').onclick = () => location.reload();
   $('rebuild').onclick = () => { rebuild(); focusGame(); };
   $('toggle').onclick = () => { $('panel').classList.toggle('open'); focusGame(); };
+  // 자동: 웹 에디터·Claude의 커밋은 Hub가 바로 알려 주고, 다른 곳(Claude Code, 다른 PC)의 커밋은 10초마다 확인
   let timer = null;
   $('auto').onchange = (e) => {
-    try { localStorage.setItem('gwe-auto', e.target.checked ? '1' : ''); } catch {}
+    try { localStorage.setItem('gwe-auto', e.target.checked ? '1' : '0'); } catch {}
     clearInterval(timer);
-    if (e.target.checked) { timer = setInterval(() => check(true), 5000); check(true); }
+    if (e.target.checked) { timer = setInterval(() => check(true), 10000); check(true); }
     focusGame();
   };
 
@@ -251,7 +324,11 @@ const PAGE = `<!doctype html>
       onPrintError: (...a) => log(a.join(' '), /WARNING/.test(a[0]) ? 'w' : 'e'),
     });
     await engine.startGame();
-    try { if (localStorage.getItem('gwe-auto')) { $('auto').checked = true; $('auto').onchange({ target: $('auto') }); } } catch {}
+    let auto = true;
+    try { auto = localStorage.getItem('gwe-auto') !== '0'; } catch {}
+    $('auto').checked = auto;
+    if (auto) $('auto').onchange({ target: $('auto') });
+    connectHub();
   }
   start().catch((e) => { $('loadtext').textContent = e.message; state(e.message, 'err'); log(e.message, 'e'); });
 })();

@@ -189,6 +189,37 @@ export const TOOL_DEFS = [
     needsEditor: false,
   },
   {
+    name: 'play_reload',
+    title: '플레이 화면에 변경 적용',
+    description:
+      '열려 있는 실시간 플레이 화면(play_link)에 저장소의 최신 변경을 바로 적용한다(씬 다시 시작). 결과로 적용 여부, 단계(hot/refresh/rebuild), ' +
+      '스크립트 오류(파일·줄)를 돌려준다. 파일을 고친 뒤 결과를 확인할 때 쓴다. 이미지·사운드 같은 변경은 tier: rebuild로 알려 주니 play_link로 새 빌드를 만들어라.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    needsEditor: false,
+  },
+  {
+    name: 'play_logs',
+    title: '플레이 화면 로그',
+    description: '실시간 플레이 화면의 게임 출력(print, 오류)을 돌려준다. since에 이전 결과의 last_seq를 주면 그 뒤만 받는다.',
+    inputSchema: {
+      properties: {
+        since: { type: 'integer', minimum: 0 },
+        level: { type: 'string', enum: ['error'] },
+        limit: { type: 'integer', minimum: 1, maximum: 1000, default: 200 },
+      },
+    },
+    annotations: READ_ONLY,
+    needsEditor: false,
+  },
+  {
+    name: 'play_screenshot',
+    title: '게임 화면 캡처',
+    description: '실시간 플레이 화면에서 실행 중인 게임 화면을 PNG로 캡처한다. 고친 결과가 화면에 어떻게 보이는지 확인할 때 쓴다.',
+    inputSchema: { properties: { max_width: { type: 'integer', minimum: 200, maximum: 2560, default: 960 } } },
+    annotations: READ_ONLY,
+    needsEditor: false,
+  },
+  {
     name: 'sync_now',
     title: '지금 저장',
     description: '열린 씬을 저장하고, 아직 올라가지 않은 변경을 즉시 GitHub에 커밋한다. 자동 저장을 기다리지 않을 때 쓴다.',

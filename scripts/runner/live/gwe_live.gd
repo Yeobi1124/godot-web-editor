@@ -5,6 +5,7 @@ extends Node
 ## 페이지 → 게임
 ##   window.gwePatchBoot = { files: { "res://a.gd": "내용" } }   엔진 시작 전에 넣어 두면 시작할 때 적용 (다른 autoload보다 먼저)
 ##   window.gweApply(JSON 문자열 {files, mode})                  실행 중 적용. mode: "hot"(기본) | "check"(검사만)
+##   window.gweScreenshot(최대 너비)                             게임 화면 PNG → window.gweShotDone(base64, 너비, 높이)
 ## 게임 → 페이지 (print 한 줄, 페이지가 onPrint로 받는다)
 ##   GWE_READY {...}  GWE_BOOT {...}  GWE_APPLY {...}
 
@@ -27,6 +28,7 @@ class ErrorCatcher extends Logger:
 		return e
 
 var _cb  # JS 콜백 참조 (GC 방지)
+var _shot_cb
 var _n := 0
 var _busy := false
 var _catcher := ErrorCatcher.new()
@@ -50,7 +52,10 @@ func _ready() -> void:
 	if not OS.has_feature("web"):
 		return
 	_cb = JavaScriptBridge.create_callback(_on_js)
-	JavaScriptBridge.get_interface("window").gweApply = _cb
+	_shot_cb = JavaScriptBridge.create_callback(_on_shot)
+	var window = JavaScriptBridge.get_interface("window")
+	window.gweApply = _cb
+	window.gweScreenshot = _shot_cb
 	_say("GWE_READY", {"godot": Engine.get_version_info().string})
 
 
@@ -73,6 +78,16 @@ func _on_js(args: Array) -> void:
 	_busy = true
 	await _apply(req.get("files", {}), req.get("mode", "hot"))
 	_busy = false
+
+
+func _on_shot(args: Array) -> void:
+	var max_w := int(args[0]) if args.size() > 0 and args[0] != null else 960
+	await RenderingServer.frame_post_draw
+	var img := get_viewport().get_texture().get_image()
+	if img.get_width() > max_w:
+		img.resize(max_w, maxi(1, img.get_height() * max_w / img.get_width()), Image.INTERPOLATE_BILINEAR)
+	var b64 := Marshalls.raw_to_base64(img.save_png_to_buffer())
+	JavaScriptBridge.get_interface("window").gweShotDone(b64, img.get_width(), img.get_height())
 
 
 func _load_pack(files: Dictionary) -> Dictionary:

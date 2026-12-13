@@ -274,6 +274,12 @@ export class ProjectAPI extends EventTarget {
       return r;
     };
     this.#on('export_web', actionsBuild('export'));
+    // 플레이 화면 도구는 Worker가 실시간 플레이 화면으로 보낸다. 에디터에서는 쓰지 않는다
+    for (const name of ['play_reload', 'play_logs', 'play_screenshot']) {
+      this.#on(name, async () => {
+        throw new ToolError('이 도구는 실시간 플레이 화면(play_link로 연 페이지)에서 동작합니다. 에디터에서는 get_logs, screenshot, run_project를 쓰세요.');
+      });
+    }
     this.#on('play_link', actionsBuild('live'));
 
     this.#on('sync_now', async ({ message }) => {
