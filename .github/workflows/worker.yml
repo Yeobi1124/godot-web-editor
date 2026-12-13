@@ -118,6 +118,12 @@ jobs:
           else
             npx wrangler r2 bucket create godotweb-live
           fi
+          # 오래된 라이브 빌드 자동 삭제 (플레이 링크 유효 기간 7일 + 여유 1일). 엔진(runtime/)은 지우지 않는다
+          if npx wrangler r2 bucket lifecycle list godotweb-live 2>/dev/null | grep -q 'expire-old-builds'; then
+            echo "수명 규칙 expire-old-builds 있음"
+          else
+            npx wrangler r2 bucket lifecycle add godotweb-live expire-old-builds builds/ --expire-days 8 --force
+          fi
       - name: 배포
         if: steps.cfg.outputs.skip != 'true'
         working-directory: worker

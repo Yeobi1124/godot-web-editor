@@ -185,6 +185,7 @@ func test_jump(t):
 - 변경 단계: 바로 적용(.gd·.tscn·.tres 등) / 새로고침(class_name 변경, 전역 클래스 목록을 다시 만들어 넣음) / 새 빌드(이미지·사운드, project.godot 등)
 - 업로드 주소는 빌드 id 서명(`X-Upload-Token`)이 있어야 쓸 수 있다. 실행기에 Cloudflare 토큰을 주지 않는다
 - 플레이 링크 토큰(7일)에는 저장소·브랜치·빌드 id가 들어 있고, 변경분은 앱 설치 토큰(그 저장소만, contents:read)으로 읽는다
+- 보관: 새 빌드를 시작할 때 저장소마다 최근 3개만 남기고 예전 빌드를 지운다. 또 R2 수명 규칙(`expire-old-builds`, 배포 때 자동으로 추가)이 `builds/`를 8일 뒤 지운다. 엔진(`runtime/`)은 버전마다 하나라 지우지 않는다
 
 **설정 (처음 한 번)**
 1. 배포 워크플로가 R2 버킷 `godotweb-live`를 만들고 플레이 Worker(`godotplay`)도 배포한다. Cloudflare API 토큰에 **Workers R2 Storage: Edit** 권한이 있어야 한다 ("Edit Cloudflare Workers" 템플릿에 포함).

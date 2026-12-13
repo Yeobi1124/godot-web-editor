@@ -691,6 +691,29 @@ describe('테스트 실행기 (GitHub Actions / 브라우저)', () => {
     assert.equal((await (await fetch(`${base}/api/live/patch?t=${encodeURIComponent(t2)}`)).json()).tier, 'none', '새 빌드 기준으로는 변경 없음');
   });
 
+  test('라이브 빌드 보관: 저장소마다 최근 3개만 남기고 예전 빌드는 지움', async () => {
+    const { access_token } = await mcpConnect();
+    app.onDispatch = (run, inputs) =>
+      setTimeout(async () => {
+        const put = (name, body) => fetch(`${inputs.upload_url}/${name}`, { method: 'PUT', headers: { 'X-Upload-Token': inputs.upload_token }, body });
+        const files = Object.fromEntries(Object.entries(gh.trees.get(gh.commits.get(inputs.sha).tree)));
+        await put('index.pck', 'PCK');
+        await put('class_cache.cfg', 'list=[]\n');
+        await put('manifest.json', JSON.stringify({ commit: inputs.sha, runtime: '4.7.2-nothreads-abc', godot: '4.7.2', config: {}, files }));
+        run.complete({ ok: true, mode: 'live', runtime: '4.7.2-nothreads-abc', pck_bytes: 3 });
+      }, 100);
+    const links = [];
+    for (let i = 0; i < 4; i++) {
+      let r = await call(access_token, 'play_link', { project: 'tester/game@main' });
+      for (let k = 0; k < 10 && r.data?.status === 'running'; k++) r = await call(access_token, 'play_link', { request_id: r.data.request_id });
+      assert.ok(r.data?.play_url, r.text);
+      links.push(new URLSearchParams(new URL(r.data.play_url).hash.slice(1)).get('t'));
+    }
+    const status = async (t) => (await fetch(`${base}/api/live/patch?t=${encodeURIComponent(t)}`)).status;
+    assert.equal(await status(links[0]), 404, '가장 오래된 빌드는 지워짐');
+    for (const t of links.slice(1)) assert.equal(await status(t), 200, '최근 3개는 남음');
+  });
+
   test('에디터 탭이 열려 있으면 브라우저로 (Actions 실행 없음)', async () => {
     const b = new Browser();
     await b.login();
